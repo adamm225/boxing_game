@@ -126,11 +126,19 @@ Knockdowns and knockouts
 
 Career (story mode)
     * CAMPAIGN (or C) opens your career: twelve fights from a club show to the world title,
-      with your trainer Doc Hayes in the corner and a conversation before and after every one.
+      with your trainer Doc Hayes in the corner. You're a kid from the Flats who fights in a parking
+      garage for fifty bucks, and you want to be the greatest there ever was - greater than Victor
+      Reyes, forty and oh.
+    * The story is told in full-resolution scenes, not the ring's pixels: painted places (the
+      Flats in the rain, the gym at 5:40, the press conference, Marlow's office, the hospital, the
+      walkout...), people in what they'd wear there, a moving camera. Only the nights that matter
+      get one - most fights you just go and fight. Lines move on by themselves (ENTER hurries
+      them); S skips to the next decision.
+    * Training camp: pick what to work on, then press ENTER again to confirm it.
     * Lose and the story does NOT reset - you take a tune-up fight to rebuild, then get the man
       who beat you again. Three losses and the commission pulls your licence: that career is over.
-    * Win the belt and you get the ending. What is said on the boat depends on whether you
-      got there unbeaten or the hard way.
+    * Win the belt and you get the ending. What is said on the roof of Building C depends on
+      whether you got there unbeaten or the hard way - and on every call you made on the way.
     * After any fight: ENTER carries on, S saves your career and drops you back at the gym.
       Next time you press CAMPAIGN you can continue where you left off or start a new career.
 
@@ -150,6 +158,7 @@ Rounds, the corner, the cards (v11)
 """
 import array
 import base64
+import bisect
 import io
 import json
 import math
@@ -157,6 +166,8 @@ import os
 import random
 import sys
 import tempfile
+import threading
+import time
 
 import pygame
 
@@ -263,6 +274,21 @@ COUNT_DT = 0.72              # seconds per count
 STANDING_COUNT = 8           # a fighter who gets up still takes a count to eight
 MASH_NEED = 8                # key presses to get up from your first knockdown (more for later ones)
 MASH_DECAY = 1.1             # the get-up meter drains this many presses per second
+# ============================================================ the TV replay of a knockdown
+# A couple of seconds after a man goes down, the broadcast cuts in a little picture-in-picture: the
+# punch and the fall again, in slow motion, from the high camera up in the corner of the arena.
+REPLAY_DELAY = 2.0           # seconds after the knockdown before the replay box comes up
+REPLAY_PRE = 1.25            # how much of the fight before the knockdown it shows...
+REPLAY_POST = 1.15           # ...and after it (the fall)
+REPLAY_SPEED = 0.5           # slow motion
+REPLAY_KEEP = 4.5            # seconds of the fight kept in memory for it
+REPLAY_YAW = math.radians(35)    # the camera is round in the corner (this far off the line between them)...
+REPLAY_ZK = 0.8              # ...and up high: the canvas opens out below the fighters (ring ZK is 0.5)
+REPLAY_SQ = 0.86             # looking down on a man makes him a little shorter
+REPLAY_RECT = (189, 56, 124, 70)     # where the box sits on screen (x, y, w, h)
+REPLAY_RW, REPLAY_RH = 200, 113      # it is drawn at full size, then shrunk into the box
+REPLAY_ZOOM = 0.14           # the camera pushes in this much over the replay
+REPLAY_FADE = 0.22
 # ============================================================ clinch and ropes
 CLINCH_RANGE = 14            # how far past touching distance you can reach to tie him up
 CLINCH_TIME = 1.25           # seconds before the referee pulls you apart
@@ -1046,13 +1072,10 @@ FIGHTERS = {
                           boots=(60, 58, 74))),
     "you": dict(name="YOU", short="YOU", title="", color=(130, 200, 255), look=None),
     # (their 'gloves' colour the headband, so it matches the hair and reads as a hairline)
-    "mia": dict(name="MIA", short="MIA", title="YOUR LITTLE SISTER", color=(255, 170, 200),
-                look=dict(glove=(96, 54, 40), shorts=(200, 80, 130), skin=(240, 182, 136), hair=(96, 54, 40),
-                          boots=(200, 80, 130))),
     "vince": dict(name="VINCE MARLOW", short="MARLOW", title="PROMOTER", color=(236, 206, 120),
                   look=dict(glove=(208, 208, 214), shorts=(30, 30, 40), skin=(236, 196, 160), hair=(208, 208, 214),
                             boots=(30, 30, 40))),
-    "cutman": dict(name='GUS "THE CUTMAN" FERRO', short="GUS", title="MARLOW'S CUTMAN", color=(190, 200, 214),
+    "cutman": dict(name='GUS "THE CUTMAN" FERRO', short="GUS", title="CUTMAN", color=(190, 200, 214),
                    look=dict(glove=(40, 40, 46), shorts=(60, 60, 70), skin=(214, 160, 120), hair="bald",
                              boots=(60, 60, 70))),
 }
@@ -1105,283 +1128,6 @@ CAMP = (("ROADWORK", "wind", "WIND: tire slower, get your breath back faster"),
         ("HARD SPARRING", "chin", "CHIN: take the big one and stay standing"))
 CAMP_MAX = 5
 CAMP_GAIN = dict(power=0.035, speed=0.022, wind=0.07, chin=0.05)
-
-GENERIC_PRE = [("corner", "{opp_name}. Out of {home}. {record_words}."),
-               ("corner", "{blurb}"),
-               ("corner", "{tip}")]
-GENERIC_REPLY = ["Then that's what we do.", "Got it, Doc.", "Let's go to work.", "Heard you.",
-                 "Jab, breathe, listen. I know."]
-GENERIC_WON = [[("corner", "That's how you do it. Clean work."), ("you", "He hit harder than he looked.")],
-               [("corner", "Won ugly, won pretty - it all goes on the record the same."), ("you", "I'll take ugly.")],
-               [("corner", "{opp} won't forget that one in a hurry."), ("you", "Neither will my ribs.")],
-               [("corner", "People are starting to call about you, kid. Real people."), ("you", "Tell 'em to call back.")],
-               [("mia", "I made a sign this time. It said HIT HIM. Very sophisticated."),
-                ("you", "I saw it. It helped.")]]
-GENERIC_LOST = [[("corner", "He was better tonight. That's all that was."), ("you", "...Yeah.")],
-                [("corner", "Shake it off. We learn, and we go again."), ("you", "I didn't see half of what he threw.")],
-                [("corner", "Every fighter's got a night like this. The good ones only have a couple.")]]
-
-STORY = dict(
-    open=[("doc", "IRON JAW GYM. 5:40 AM. Same as every morning for four years."),
-          ("doc", "You've beaten every sparring partner I can find in this city."),
-          ("mia", "He means you're broke, you're twenty-four, and you hit things for free."),
-          ("you", "Morning, Mia. Shouldn't you be at the diner?"),
-          ("mia", "Double shift at seven. Came to see if my brother's finally turning pro or just turning grey."),
-          ("doc", "Club show Friday. Four rounds of a minute - hardly a fight. Purse is six hundred dollars."),
-          ("mia", "That's... actually a month of my tuition."),
-          ("you", "...Where do I sign?")],
-    debut=[("doc", "Your man Friday: {opp_name}. Out of {home}. {record_words}."),
-           ("doc", "{blurb}"),
-           ("doc", "Short rounds. Between them you SIT, you BREATHE, and you LISTEN to me."),
-           ("you", "Sit. Breathe. Listen."),
-           ("doc", "And for God's sake, jab.")],
-    debut_won=[("doc", "That's a pro record now, kid. One and oh."),
-               ("mia", "I screamed so loud the guy next to me changed seats."),
-               ("you", "Felt like it took an hour."),
-               ("doc", "It didn't. You'll learn the difference.")],
-    marlow=[("doc", "We've got company. Don't sign anything. Don't say anything."),
-            ("vince", "Vince Marlow. Marlow Promotions. You've seen my posters - you're standing under one."),
-            ("vince", "I'm building a card around a kid called Dante Cruz. Seventeen and oh. The golden boy."),
-            ("vince", "Golden boys need dance partners. Sign with me and you skip the church basements."),
-            ("doc", "And if he doesn't?"),
-            ("vince", "Then he fights in church basements till he's thirty, Doc. Like you did."),
-            ("choice", "promoter", "Marlow's contract is on the table.",
-             [("SIGN WITH MARLOW", "marlow", "Bigger fights, sooner. His rules."),
-              ("STAY WITH DOC", "doc", "The long way round. Your own man.")]),
-            ("?", "promoter=marlow", [
-                ("you", "Where do I sign?"),
-                ("vince", "Smart kid. Doc - you can still carry the bucket."),
-                ("doc", "...I'll carry it."),
-                ("mia", "Did my brother just get a manager AND a promoter in one afternoon?"),
-                ("doc", "He got a promoter. I'm still the manager. Whatever that man says.")]),
-            ("?", "promoter=doc", [
-                ("you", "I've got a manager, Mr. Marlow. He's standing right there."),
-                ("vince", "Loyalty. Cute. I'll remember it."),
-                ("doc", "That man just put us on a list, kid. Good. I've been on worse lists."),
-                ("mia", "Is it bad that I kind of want to egg his car?")])],
-    press=[("doc", "Well. It happened. They offered us Dante 'Sugar' Cruz. Seventeen and oh."),
-           ("?", "promoter=marlow", [
-               ("vince", "Main event. My golden boy versus my other boy. Everybody wins. Mostly me."),
-               ("doc", "He's selling you as the opponent, kid. The name on Cruz's record.")]),
-           ("?", "promoter=doc", [
-               ("doc", "Marlow's show. Marlow's fighter. Marlow's judges."),
-               ("doc", "We do NOT win a close decision in that building. You hear me? You win it clear, or you win it early.")]),
-           ("doc", "Press conference is tomorrow. Cameras, microphones, Cruz at the next table."),
-           ("cruz", "So you're the guy. Nice to meet you. Shame about Friday."),
-           ("choice", "press", "The microphones are on.",
-            [("SHOW HIM RESPECT", "respect", "Keep it classy. He'll stay cool and sharp."),
-             ("GET UNDER HIS SKIN", "trash", "He'll come out angry - harder, but reckless.")]),
-           ("?", "press=respect", [
-               ("you", "He's earned his record. I'm here to earn mine. See you Friday."),
-               ("cruz", "...Classy. Doesn't change anything."),
-               ("doc", "Good. Let him underestimate you in peace.")]),
-           ("?", "press=trash", [
-               ("you", "Seventeen and oh against cab drivers and accountants. Friday you meet a fighter."),
-               ("cruz", "You're DEAD Friday. You hear me? DEAD."),
-               ("mia", "Okay, that was kind of amazing."),
-               ("doc", "That was stupid. ...Effective. But stupid. He's going to come out swinging.")])],
-    cruz_pre=[("doc", "{rounds} rounds. Main event. People are actually paying to see this."),
-              ("?", "press=trash", [("doc", "He's angry. Angry men reach. Make him miss and make him pay.")]),
-              ("?", "press=respect", [("doc", "He's fast and he's smart. Don't chase - make him come to you.")]),
-              ("you", "Doc... what if he's just better?"),
-              ("doc", "Then he'll have to prove it for {rounds} rounds. Nobody's ever made him do that.")],
-    cruz_won=[("doc", "You just took an unbeaten man's zero. Do you understand what you did?"),
-              ("you", "I think I'm going to be sick."),
-              ("?", "promoter=marlow", [("vince", "Well, well. Plans change. I'm a flexible man.")]),
-              ("?", "promoter=doc", [("doc", "On Marlow's show. With Marlow's judges. Ha!")]),
-              ("doc", "Be sick in the car. There's promoters outside and they ALL want you now.")],
-    cruz_lost=[("doc", "He was better tonight. That's all that was."),
-               ("you", "He didn't even look tired, Doc."),
-               ("doc", "He will. Guys like that burn bright. We'll see him again - and we'll be ready.")],
-    act2=[("doc", "Act two, kid. The rankings. Every man from here on can fight."),
-          ("mia", "So the scary part was the EASY part?"),
-          ("doc", "The scary part was the cheap part. Now it gets expensive.")],
-    belt_intro=[("?", "promoter=marlow", [
-                    ("vince", "Sit down, kid. I've got a business proposition."),
-                    ("vince", "The state title. The champion's my fighter now, too. And he's going places."),
-                    ("vince", "Bigger places than you. So: round four, you go down, you stay down. Twenty grand, cash."),
-                    ("you", "And if I say no?"),
-                    ("vince", "Then you'd better knock him out. Because you won't win a single round on my judges' cards."),
-                    ("choice", "dive", "Twenty thousand dollars. Mia's tuition, all of it.",
-                     [("TAKE THE MONEY", "take", "Nobody ever has to know."),
-                      ("TELL HIM NO", "refuse", "The judges will be his. Win it early.")]),
-                    ("?", "dive=take", [("you", "...Round four."),
-                                        ("vince", "Attaboy. Pleasure doing business."),
-                                        ("doc", "Somebody's been talking to you. I can see it on your face."),
-                                        ("you", "It's handled, Doc.")]),
-                    ("?", "dive=refuse", [("you", "Find another dance partner, Vince. I'm done with you."),
-                                          ("vince", "Then good luck with the judges, kid. Wear something nice."),
-                                          ("doc", "...I heard. All of it. I've never been prouder of a fighter in my life."),
-                                          ("doc", "Now we have to knock this man out.")])]),
-                ("?", "promoter=doc", [
-                    ("mia", "So the school called. If the tuition's not paid by the first, I'm out."),
-                    ("doc", "There's a short-notice offer. A ranked guy lost his opponent. Real money, no camp."),
-                    ("doc", "Ten days isn't a camp, kid. It's a prayer. And it's a much better fighter."),
-                    ("choice", "notice", "The state title can wait - or you can take the money fight.",
-                     [("TAKE THE SHORT-NOTICE FIGHT", "take", "A tougher man and no camp. Purse covers the tuition."),
-                      ("STAY ON SCHEDULE", "wait", "Mia finds the money somehow. You fight for the belt.")]),
-                    ("?", "notice=take", [("you", "Call them back. Tell them yes."),
-                                          ("mia", "...You absolute idiot. Thank you."),
-                                          ("doc", "Ten days. Roadwork twice a day. God help us.")]),
-                    ("?", "notice=wait", [("mia", "I'll pick up more shifts. Don't you DARE take a fight for me."),
-                                          ("you", "Mia..."),
-                                          ("mia", "I mean it. Go win your belt.")])])],
-    belt_pre=[("?", "notice=take", [("doc", "Short notice, so no title tonight - just a ranked man and a big check."),
-                                    ("doc", "{opp_name}. {record_words}. {blurb}")]),
-              ("?", "!notice=take", [("doc", "The state title. {opp_name}, {record_words}. He's the champion for a reason."),
-                                     ("doc", "{blurb}")]),
-              ("doc", "{tip}"),
-              ("?", "dive=take", [("vince", "Round four, kid. Don't forget."),
-                                  ("you", "...")]),
-              ("?", "dive=refuse", [("doc", "Three judges. All of them Marlow's. You don't leave it to them.")])],
-    belt_won=[("?", "dive=take", [("?", "!doc_gone", [
-                  ("vince", "You just cost me a LOT of money, kid."),
-                  ("you", "Keep your twenty grand, Vince. I was never going down."),
-                  ("vince", "You'll never fight in this state again. Every man I put in front of you from now on - you'll see."),
-                  ("doc", "Then we'll fight in another state. Come on, kid. We're leaving."),
-                  ("set", "blacklisted")]),
-                                    ("?", "doc_gone", [
-                  ("vince", "Rematch money. Everybody gets paid twice. You're learning how this works, kid."),
-                  ("you", "I'm not your kid, Vince.")])]),
-              ("?", "dive=refuse", [
-                  ("vince", "...Get out of my sight."),
-                  ("doc", "Free agents, kid. Best night of my year."),
-                  ("set", "free")]),
-              ("?", "notice=take", [
-                  ("mia", "The tuition's paid. All of it. I'm going to cry in this cheap hot dog."),
-                  ("doc", "That man was ranked and you took him on ten days' notice. People will notice that.")]),
-              ("?", "!notice=take", [
-                  ("?", "!dive=take", [("doc", "State champion. Say it out loud. Go on."),
-                                       ("you", "State champion."),
-                                       ("doc", "Sounds good on you, kid.")])])],
-    belt_lost=[("?", "dive=take", [("?", "!doc_gone", [
-                   ("vince", "Pleasure doing business. Your envelope's in the car."),
-                   ("doc", "I saw it. Round four. I've seen a hundred men lie down - I know what it looks like."),
-                   ("you", "Doc, it's Mia's tuition, I didn't have a choice -"),
-                   ("doc", "Everybody's got a choice. That's the whole point of them. Find yourself another trainer."),
-                   ("set", "doc_gone")])]),
-               ("?", "doc_gone", [("cutman", "He's the champ for a reason. Let's go, I got another fight tomorrow.")]),
-               ("?", "!dive=take", [("doc", "He was the champion for a reason. We go back to work.")])],
-    preacher_pre=[("?", "doc_gone", [
-                      ("cutman", "Gus Ferro. Marlow sends me. I close cuts, I don't do speeches."),
-                      ("you", "...Great."),
-                      ("preacher", "Where's Doc Hayes? Forty years I've never seen him miss a fight.")]),
-                  ("?", "!doc_gone", [
-                      ("doc", "Eli Boone. We came up together. He's forty-one and he's still here."),
-                      ("you", "You don't sound happy about this one."),
-                      ("doc", "He's the best man I ever knew in a ring. And he never got a title shot."),
-                      ("doc", "Beat him. He'd be insulted by anything less.")]),
-                  ("doc", "{tip}")],
-    preacher_won=[("?", "doc_gone", [
-                      ("preacher", "You fight like Doc Hayes taught you. Every bit of it."),
-                      ("preacher", "Go see him. Tell him Eli says he's a stubborn old fool."),
-                      ("doc", "...Eli called me. Said you fought like somebody I'd be proud of."),
-                      ("you", "I'm sorry, Doc. About all of it."),
-                      ("doc", "I know you are. Gym's open at 5:40. Don't be late."),
-                      ("unset", "doc_gone")]),
-                  ("?", "!doc_gone", [
-                      ("doc", "He hugged you at the end. You know he's never done that?"),
-                      ("you", "He told me to go get the thing he never got."),
-                      ("doc", "...Yeah. That's Eli.")])],
-    preacher_lost=[("preacher", "Patience, son. You'll learn it. Everybody does, eventually."),
-                   ("?", "doc_gone", [
-                       ("preacher", "And go make it right with Doc. Whatever you did, he'll take you back. He always does."),
-                       ("doc", "...Eli called. Gym's open at 5:40, kid. Don't make me regret it."),
-                       ("unset", "doc_gone")])],
-    act3=[("doc", "Top ten, kid. From here on in, everybody you fight has fought for a belt or is about to."),
-          ("?", "blacklisted", [("doc", "And Marlow's matchmaker is putting the meanest man he can find in every slot. Expect it.")]),
-          ("mia", "I graduated, by the way. In case anybody in this gym reads the paper."),
-          ("you", "MIA."),
-          ("mia", "Nurse. Real one. So when you get hurt now, I'm legally allowed to say I told you so.")],
-    cruz2_pre=[("doc", "Guess who the sanctioning body put in front of us. One last time."),
-               ("cruz", "I've thought about you every day since. Every single one."),
-               ("?", "press=trash", [("cruz", "Cab drivers and accountants, right? Let's see what you say now.")]),
-               ("?", "press=respect", [("cruz", "You were decent to me when you didn't have to be. Doesn't mean I'll go easy.")]),
-               ("doc", "He's not a golden boy any more, kid. He's dangerous now. Winner fights for the world title.")],
-    cruz2_won=[("cruz", "Go get him, man. Go take that belt. You earned it twice."),
-               ("doc", "He meant that. Every word."),
-               ("you", "Four years ago he wouldn't look at me at a weigh-in."),
-               ("doc", "Four years ago you were nobody. Look at you now.")],
-    cruz2_lost=[("cruz", "Told you. The first one wasn't the fluke - YOU were."),
-                ("doc", "He wanted it more tonight. That's an ugly sentence and it's the true one."),
-                ("doc", "Gym. Tomorrow. 5:40.")],
-    doc_heart=[("mia", "Pick up. PICK UP. ...It's Doc. He collapsed at the gym. I'm at St. Vincent's."),
-               ("doc", "Don't look at me like that. I've been hit harder by a bus."),
-               ("mia", "It's his heart. They want him in this bed for six weeks. The title fight's in three."),
-               ("doc", "Victor Reyes doesn't wait for anybody, kid. If you pull out, the shot goes to someone else."),
-               ("choice", "heart", "The title shot, or Doc in your corner.",
-                [("FIGHT ON SCHEDULE", "fight", "Eli Boone works your corner. Doc listens on the radio."),
-                 ("POSTPONE THE TITLE", "wait", "One more fight to stay sharp. Doc gets back on his feet.")]),
-               ("?", "heart=fight", [("doc", "Eli's going to work your corner. Listen to him like you'd listen to me."),
-                                     ("doc", "More, maybe. He's smarter than me. Don't tell him I said that."),
-                                     ("preacher", "I've waited my whole life to be in a title fight. Never thought it'd be on the stool.")]),
-               ("?", "heart=wait", [("you", "There'll be other title shots, Doc. There's only one of you."),
-                                    ("doc", "...You sentimental idiot. Fine. Stay busy. Don't get hurt."),
-                                    ("do", "postpone")])],
-    stay_busy_pre=[("doc", "Look at me. Upright. Walking. The doctors hate it."),
-                   ("doc", "Reyes' people are telling every reporter you ducked him. This one shuts them up."),
-                   ("doc", "{opp_name}. {record_words}. {blurb}"),
-                   ("doc", "{tip}")],
-    title_pre=[("?", "heart=fight", [
-                   ("preacher", "Doc's on the radio in his hospital bed. The nurses say he's driving them crazy."),
-                   ("preacher", "Victor Reyes. Forty fights, forty knockouts. Never heard a final bell."),
-                   ("preacher", "I fought men like him for twenty years. Make him think. Make him reach. He hates both.")]),
-               ("?", "!heart=fight", [
-                   ("doc", "Forty fights. Forty knockouts. Victor Reyes has never heard a final bell."),
-                   ("doc", "Kid... whatever happens tonight, I want you to know something."),
-                   ("you", "Doc, don't do a speech."),
-                   ("doc", "I waited thirty years for a fighter like you. Go on. Go get it.")]),
-               ("mia", "I'm ringside. With a first aid kit. Just so you know.")],
-    rebuilt=[("corner", "That's the one. Looked like you again out there."),
-             ("you", "Can we get the big one back?"),
-             ("corner", "Already made the call. They're giving you the rematch.")],
-    setback=[("corner", "Sit down. Ice on that. Listen to me."),
-             ("corner", "You're not the first good fighter to get beat, and you won't be the last."),
-             ("corner", "But a loss on the record means we go the long way round now. Tune-up fight, then the rematch.")],
-    last_chance=[("corner", "Two losses, kid. Two."),
-                 ("corner", "One more and the commission pulls your licence for the year."),
-                 ("you", "Then I don't lose again."),
-                 ("corner", "No. You don't.")],
-    title_lost=[("doc", "Nobody has ever taken Victor Reyes that far. Nobody."),
-                ("you", "I didn't come for a moral victory, Doc."),
-                ("doc", "I know. But the whole world just watched you MAKE him work."),
-                ("doc", "They want it again. Win your tune-up and you get the rematch.")],
-    retire=[("doc", "Commission pulled the licence this morning. Twelve months minimum."),
-            ("you", "Twelve months."),
-            ("?", "dive=take", [("you", "I took his money, Doc. Once. I think about it every day."),
-                                ("doc", "I know. So do I. But you came back and you fought honest after. That counts.")]),
-            ("doc", "You had it, kid. On your night, you had it as much as any of them."),
-            ("mia", "Hey. You paid for half a nursing degree with your face. That's not nothing."),
-            ("doc", "Come work the corner with me. Teach some other punk what it cost you."),
-            ("you", "...Yeah. Yeah, okay, Doc."),
-            ("doc", "Lights off when you leave. You know where the key goes.")],
-    yacht=[("?", "losses=0", [
-               ("doc", "Forty-one fights I worked corners. Never once been on a boat."),
-               ("you", "You've never even been in the ocean, Doc."),
-               ("doc", "I've been in the ocean. There was a bucket of ice involved and you were bleeding."),
-               ("doc", "Not one loss. You went through that entire division and not ONE man beat you."),
-               ("you", "Somebody would have, eventually. Everybody gets got."),
-               ("doc", "Maybe. But not yet, champ.")]),
-           ("?", "losses>0", [
-               ("doc", "You know what I keep thinking about? Not the belt."),
-               ("you", "No?"),
-               ("doc", "The night you lost and you sat on that bench and you couldn't look at me."),
-               ("doc", "Everybody remembers the wins, kid. I remember you coming back at 5:40 the next morning."),
-               ("you", "Where else was I gonna go?"),
-               ("doc", "A thousand guys would've gone anywhere else. That's the whole story. That right there.")]),
-           ("?", "heart=fight", [("doc", "And Eli. Eli Boone in a world title corner. He called me crying, you know."),
-                                 ("you", "He told me you'd say that. He said to tell you it was allergies.")]),
-           ("?", "dive=take", [("you", "Doc... the envelope. The fourth round."),
-                               ("doc", "Kid. You came back. Champions aren't the ones who never fell. Leave it in the water.")]),
-           ("?", "blacklisted", [("doc", "Heard Marlow sold his company. Nobody would fight his guys after what you did to 'em.")]),
-           ("?", "press=trash", [("doc", "Dante called. Says congratulations - and that you still talk too much.")]),
-           ("?", "press=respect", [("doc", "Dante called. Says congratulations, and he wants the first defence.")]),
-           ("mia", "Okay, champ. The nurse says sunscreen. Both of you. NOW."),
-           ("you", "...Hey, Doc?"),
-           ("doc", "Mm."),
-           ("you", "Thanks for the 5:40s."),
-           ("doc", "Thanks for showing up to 'em.")],
-)
 
 LOSE_LINES = ["Dang it... I'll get 'em next time!", "Ugh. Back to the heavy bag...",
               "That one's on me. Run it back!"]
@@ -2687,6 +2433,7 @@ class Referee:
 # ============================================================ story scenes
 PORTRAIT_W, PORTRAIT_H = 30, 28
 PORTRAIT_FRAME = 47          # the one frame where the gloves are down and you can see his face
+FACE_SIZE = 40               # the close-up on the right of a conversation card: his head, doubled
 SAVE_NAME = ".boxer_career.json"
 LOCKER_NAME = ".boxer_locker.json"     # the wallet and the wardrobe: they outlive any one career
 
@@ -2751,10 +2498,15 @@ def save_locker(data):
 
 
 class Scene:
-    """A conversation: portrait, name, and typed-out dialogue - plus the story's little script language:
+    """A conversation: name, typed-out dialogue and the speaker's face - plus the story's little script language:
         ("?", condition, [entries])                 only if the condition holds (checked when reached)
         ("choice", key, prompt, [(label, value, note), ...])   you decide; stored in game.choices[key]
-        ("set", flag) / ("unset", flag) / ("do", name)         story effects"""
+        ("set", flag) / ("unset", flag) / ("do", name)         story effects
+        ("place", text)                             where and when we are, under the chapter heading
+        ("stage", place, [people]) / ("stage", place, {options}, [people])
+                                                    stage it: the place, and who is there - each person
+                                                    (who, outfit, x, facing[, pose])
+    The story itself is a Film (see the cinema); this is the corner's card between rounds."""
     CPS = 42
     CARD = pygame.Rect(10, 104, VW - 20, 52)
     CARD_TOP = pygame.Rect(10, 6, VW - 20, 46)
@@ -2767,6 +2519,9 @@ class Scene:
         self.t = 0.0
         self.last = 0
         self.pick = 0
+        self.place = None
+        self.place_t = 0.0
+        self.stage = None
         self.settle()
         self.wrapped = self.wrap(0)
 
@@ -2787,8 +2542,34 @@ class Scene:
             elif kind == "do":
                 getattr(g, "story_" + e[1])()
                 del self.lines[self.i]
+            elif kind == "place":
+                self.place, self.place_t = e[1], 0.0
+                del self.lines[self.i]
+            elif kind == "stage":
+                self.stage = (e[1], e[2], e[3]) if len(e) == 4 else (e[1], {}, e[2])
+                self.stage = (self.stage[0], self.stage[1], [tuple(p) + ("stand",) * (5 - len(p)) for p in self.stage[2]])
+                del self.lines[self.i]
             else:
                 break
+
+    def pending_cutscene(self):
+        """The cutscene the scene has reached, if it has reached one."""
+        if not self.done() and self.lines[self.i][0] == "cutscene":
+            return self.lines[self.i][1]
+        return None
+
+    def skip(self):
+        """Past the cutscene (the game is playing it) and on to whatever comes after."""
+        del self.lines[self.i]
+        self.t = 0.0
+        self.settle()
+        self.wrapped = self.wrap(self.i)
+
+    def card(self):
+        return self.CARD
+
+    def outfit_of(self, who):
+        return None
 
     def choosing(self):
         return not self.done() and self.lines[self.i][0] == "choice"
@@ -2803,7 +2584,7 @@ class Scene:
     def wrap(self, i):
         if i >= len(self.lines):
             return []
-        width = self.CARD.w - PORTRAIT_W - 22 if not self.choosing() else self.CARD.w - 20
+        width = self.card().w - FACE_SIZE - 26 if not self.choosing() else self.card().w - 20
         return wrap(self.game.font_s, self.text(i), width)
 
     def who(self):
@@ -2830,7 +2611,7 @@ class Scene:
 
     def advance(self):
         """Enter: finish typing this line, make the choice, or move to the next line."""
-        if self.done():
+        if self.done() or self.pending_cutscene():
             return
         if not self.typed():
             self.t = len(self.text()) / self.CPS
@@ -2849,6 +2630,7 @@ class Scene:
         self.wrapped = self.wrap(self.i)
 
     def update(self, dt):
+        self.place_t += dt
         if self.done():
             return
         self.t += dt
@@ -2861,34 +2643,43 @@ class Scene:
         if self.done():
             return
         g = self.game
+        if self.pending_cutscene():
+            return
         if self.choosing():
             self.draw_choice(c)
             return
         who = self.who()
         spk = FIGHTERS.get(who, FIGHTERS["doc"])
-        r = self.CARD
+        r = self.card()
         plate = pygame.Surface(r.size, pygame.SRCALPHA)
         plate.fill((12, 10, 24, 238))
         c.blit(plate, r.topleft)
         pygame.draw.rect(c, (92, 80, 120), r, 1)
         c.fill(spk["color"], (r.x + 1, r.y, r.w - 2, 1))
-        c.blit(g.portrait(who), (r.x + 5, r.y + 5))
-        tx = r.x + 10 + PORTRAIT_W
+        fx = r.right - FACE_SIZE - 5                      # the speaker's face, on the right
+        c.blit(g.face(who, self.outfit_of(who)), (fx, r.y + (r.h - FACE_SIZE) // 2))
+        tx = r.x + 8
         draw_text(c, self.font_name(), spk["name"], tx, r.y + 5, spk["color"])
+        parts = [p.strip() for p in spk.get("title", "").split(" - ") if p.strip()]
+        sx = tx + g.font_s.size(spk["name"])[0] + 6
+        while parts and sx + g.font_s.size("  -  ".join(parts))[0] > fx - 6:   # what he is, as much as fits
+            parts.pop()
+        if parts:
+            draw_text(c, g.font_s, "  -  ".join(parts), sx, r.y + 5, (130, 124, 160))
         for k, line in enumerate(self.wrapped):
             left = self.shown() - sum(len(x) + 1 for x in self.wrapped[:k])
             if left <= 0:
                 break
             c.blit(g.font_s.render(line[:left], False, (232, 236, 250)), (tx, r.y + 18 + k * 10))
         if self.typed() and int(g.clock * 3) % 2 == 0:
-            draw_text(c, g.font_s, "ENTER", r.right - 8, r.bottom - 11, (255, 214, 90), right=True)
+            draw_text(c, g.font_s, "ENTER", fx - 6, r.bottom - 11, (255, 214, 90), right=True)
 
     def draw_choice(self, c):
         """YOUR CALL: the prompt, then the options (UP / DOWN, ENTER)."""
         g = self.game
         opts = self.options()
         h = 22 + 11 * len(opts) + 4
-        r = pygame.Rect(self.CARD.x, self.CARD.bottom - h, self.CARD.w, h)
+        r = pygame.Rect(self.card().x, self.card().bottom - h, self.card().w, h)
         plate = pygame.Surface(r.size, pygame.SRCALPHA)
         plate.fill((18, 12, 30, 245))
         c.blit(plate, r.topleft)
@@ -2913,192 +2704,2748 @@ class Scene:
         return self.game.font_s
 
 
-# ============================================================ the yacht (the good ending)
-SEA_Y = 88                   # horizon
-DECK_Y = 120                 # where the deck starts
-SKY = ((24, 20, 54), (86, 46, 94), (198, 94, 96), (248, 160, 92), (255, 214, 130))
+# ============================================================ cinema: the story, drawn properly
+# Story scenes are not the ring. They are drawn at the window's own resolution - 1280 x 720 -
+# with painted people: a skeleton in a pose, flesh and cloth built round it as smooth shapes, then
+# lit (a key light, a rim light, the soft shadow each part drops on what is behind it). Kept once made.
+CW, CH = 640, 360                        # the story's own resolution: twice the ring's, shown 2x with hard pixels
+SS = 1                                   # (no smoothing: hard pixel edges, like the sprites)
+CINE_OUTLINE = (24, 14, 34)              # the sprites' outline colour, round every part of everybody
+CINE_BULK = 2.05                         # built like the ring sprites: short and stocky...
+CINE_HANDS = 1.75                        # ...with big fists and big gloves
+# The poses are written for a man of ordinary proportions; CHIBI_Y squashes each joint's height into the
+# sprites' proportions (legs a third, body a third, head a third), and CHIBI_X narrows the stance to match.
+CHIBI_Y = ((0, 0), (-4, -3.5), (-27.5, -16), (-52, -34), (-62, -41), (-75, -50), (-84, -57), (-130, -103))
+CHIBI_X = 0.8
 
 
-def make_yacht_sky():
-    s = pygame.Surface((VW, VH))
-    for y in range(SEA_Y + 2):
-        u = y / float(SEA_Y + 2)
-        k = u * (len(SKY) - 1)
-        i = min(len(SKY) - 2, int(k))
-        s.fill(_mix(SKY[i], SKY[i + 1], k - i), (0, y, VW, 1))
-    sun_y = SEA_Y - 13
-    for r in range(26, 0, -1):                                  # haze around the sun
-        a = int(5 + 40 * (1 - r / 26.0))
-        glow = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-        pygame.draw.circle(glow, (255, 210, 140, a), (r, r), r)
-        s.blit(glow, (VW // 2 + 54 - r, sun_y - r), special_flags=pygame.BLEND_RGBA_ADD)
-    pygame.draw.circle(s, (255, 236, 176), (VW // 2 + 54, sun_y), 11)
-    pygame.draw.circle(s, (255, 250, 220), (VW // 2 + 54, sun_y), 8)
+def _chibi_y(y):
+    pts = CHIBI_Y
+    for (a0, b0), (a1, b1) in zip(pts, pts[1:]):
+        if a1 <= y <= a0:
+            return b0 + (b1 - b0) * (y - a0) / (a1 - a0)
+    if y > 0:
+        return y
+    (a0, b0), (a1, b1) = pts[-2], pts[-1]
+    return b1 + (y - a1) * (b1 - b0) / (a1 - a0)
+
+
+LEG_K, BODY_K, ARM_K = 0.635, 0.72, 0.7     # how much shorter each part is than an ordinary man's
+
+
+def chibify(p):
+    """one pose, in the sprites' proportions: every bone keeps its angle and is shortened along it, from the
+    hips out - so a seated man still sits, a punch still points where it pointed, a stride still plants"""
+    q = dict(p)
+    pel = p["pelvis"]
+    root = (pel[0] * CHIBI_X, _chibi_y(pel[1]))
+
+    def along(a, b, k, base):
+        return (base[0] + (p[b][0] - p[a][0]) * k, base[1] + (p[b][1] - p[a][1]) * k)
+
+    q["pelvis"] = root
+    q["waist"] = along("pelvis", "waist", BODY_K, root)
+    q["chest"] = along("waist", "chest", BODY_K, q["waist"])
+    q["neck"] = along("chest", "neck", BODY_K, q["chest"])
+    for pre in ("", "f_"):
+        q[pre + "hip"] = along("pelvis", pre + "hip", 1.0, root)
+        q[pre + "kn"] = along(pre + "hip", pre + "kn", LEG_K, q[pre + "hip"])
+        q[pre + "an"] = along(pre + "kn", pre + "an", LEG_K, q[pre + "kn"])
+        q[pre + "toe"] = along(pre + "an", pre + "toe", 0.85, q[pre + "an"])
+        q[pre + "sh"] = along("neck", pre + "sh", 0.9, q["neck"])
+        q[pre + "el"] = along(pre + "sh", pre + "el", ARM_K, q[pre + "sh"])
+        q[pre + "wr"] = along(pre + "el", pre + "wr", ARM_K, q[pre + "el"])
+        q[pre + "hd"] = along(pre + "wr", pre + "hd", 0.9, q[pre + "wr"])
+    n0, h0 = p["neck"], p["head"]
+    q["head"] = (q["neck"][0] + (h0[0] - n0[0]) * 0.9, q["neck"][1] - 14.5 + (h0[1] - n0[1] + 8.5) * 0.6)
+    return q
+
+
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def _lp(p, q, t):
+    return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+
+
+def _mixc(c, d, t):
+    return tuple(int(round(c[i] + (d[i] - c[i]) * t)) for i in range(3))
+
+
+def _shade(c, t):
+    """t > 0 lighter, t < 0 darker"""
+    return _mixc(c, (255, 255, 255), t) if t > 0 else _mixc(c, (0, 0, 0), -t)
+
+
+def _add(p, q, k=1.0):
+    return (p[0] + q[0] * k, p[1] + q[1] * k)
+
+
+def chaikin(pts, n=2, closed=True):
+    for _ in range(n):
+        out = []
+        m = len(pts)
+        if not closed:
+            out.append(pts[0])
+        for i in (range(m) if closed else range(m - 1)):
+            p, q = pts[i], pts[(i + 1) % m]
+            out.append(_lp(p, q, 0.25))
+            out.append(_lp(p, q, 0.75))
+        if not closed:
+            out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def tube(pts, widths, smooth=1, caps=(True, True)):
+    """A limb or a garment: a smooth outline round a bent line. Half-width at each point, or
+    (left, right) - left is the side to your left walking from the first point to the last."""
+    for _ in range(smooth):
+        p2, w2 = [pts[0]], [widths[0]]
+        for i in range(len(pts) - 1):
+            w0, w1 = widths[i], widths[i + 1]
+            p2.append(_lp(pts[i], pts[i + 1], 0.5))
+            if isinstance(w0, tuple) or isinstance(w1, tuple):
+                a = w0 if isinstance(w0, tuple) else (w0, w0)
+                b = w1 if isinstance(w1, tuple) else (w1, w1)
+                w2.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+            else:
+                w2.append((w0 + w1) / 2)
+            p2.append(pts[i + 1])
+            w2.append(w1)
+        pts, widths = p2, w2
+    left, right = [], []
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[max(0, i - 1)], pts[min(n - 1, i + 1)]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        d = math.hypot(dx, dy) or 1.0
+        nx, ny = dy / d, -dx / d
+        w = widths[i]
+        wl, wr = w if isinstance(w, tuple) else (w, w)
+        left.append((pts[i][0] + nx * wl, pts[i][1] + ny * wl))
+        right.append((pts[i][0] - nx * wr, pts[i][1] - ny * wr))
+
+    def cap(p, q, l, r, steps=12):
+        out = []
+        ang = math.atan2(q[1] - p[1], q[0] - p[0])      # pointing outward
+        w = (l + r) / 2
+        for k in range(1, steps):
+            a = ang - math.pi / 2 + math.pi * k / steps
+            out.append((p[0] + math.cos(a) * w, p[1] + math.sin(a) * w))
+        return out
+
+    def ww(w):
+        return w if isinstance(w, tuple) else (w, w)
+
+    end = cap(pts[-1], _add(pts[-1], (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])), *ww(widths[-1])) if caps[1] else []
+    start = cap(pts[0], _add(pts[0], (pts[0][0] - pts[1][0], pts[0][1] - pts[1][1])), *ww(widths[0])) if caps[0] else []
+    return left + end[::-1] + right[::-1] + start[::-1]
+
+
+def _rot(p, ang, about=(0, 0)):
+    c, s = math.cos(ang), math.sin(ang)
+    return (about[0] + p[0] * c - p[1] * s, about[1] + p[0] * s + p[1] * c)
+
+
+# ------------------------------------------------------------ poses (facing right, feet at y=0, 100 units tall)
+POSE_BASE = dict(neck=(0, -84), head=(1.6, -92.5), tilt=0.0, chest=(0.6, -75), waist=(0, -62), pelvis=(0, -52),
+            sh=(-0.6, -81), el=(-3.0, -64.5), wr=(-3.2, -49.5), hd=(-2.8, -42.5), fist=False,
+            f_sh=(0.6, -81), f_el=(4.6, -64.5), f_wr=(8.6, -50.5), f_hd=(10.6, -44.5), f_fist=False,
+            hip=(-0.6, -52), kn=(-0.8, -27.5), an=(-2.8, -4), toe=(6.4, 0),
+            f_hip=(0.8, -52), f_kn=(4.0, -27.5), f_an=(5.2, -4), f_toe=(14.4, 0))
+
+
+def mkpose(**kw):
+    p = dict(POSE_BASE)
+    p.update(kw)
+    return p
+
+
+GUARD_LEGS = dict(hip=(-0.6, -51.5), kn=(-4, -27), an=(-9, -4), toe=(-0.6, 0),
+                  f_hip=(0.8, -51.5), f_kn=(7.5, -28), f_an=(9, -4), f_toe=(17.8, 0))
+CINE_POSES = {
+    "stand": mkpose(),
+    "pockets": mkpose(el=(-2.6, -65), wr=(0.6, -54.5), hd=(3.0, -52), f_el=(-0.8, -65), f_wr=(2.0, -55), f_hd=(4.2, -52.5)),
+    "arms_crossed": mkpose(el=(-1.8, -67), wr=(6.5, -71), hd=(2.5, -74.5), fist=True, f_el=(1.8, -67.5), f_wr=(7.5, -69.5),
+                         f_hd=(3.5, -75), f_fist=True),
+    "gesture": mkpose(el=(2.2, -63.5), wr=(12, -65.5), hd=(18, -67.5)),
+    "point": mkpose(el=(5, -72), wr=(16, -77), hd=(23, -78.5)),
+    "lean": mkpose(neck=(2.2, -83.5), head=(4.2, -92), chest=(2.2, -74.5), tilt=0.1, el=(4.5, -63.5), wr=(13, -60), hd=(18, -59.5)),
+    "guard": mkpose(neck=(2, -82.5), head=(4.5, -90.5), chest=(2.4, -73.5), waist=(1, -61), pelvis=(0, -51.5),
+                  sh=(0.6, -79.5), el=(2.5, -66.5), wr=(9.5, -77), hd=(12, -80.5), fist=True,
+                  f_sh=(1.8, -80), f_el=(5.5, -66), f_wr=(13.5, -72.5), f_hd=(16.5, -75), f_fist=True, **GUARD_LEGS),
+    "jab": mkpose(neck=(3.5, -82), head=(6, -90), chest=(3.6, -73), waist=(1.6, -61), pelvis=(0, -51.5),
+                sh=(1.2, -79.5), el=(3.8, -67), wr=(10, -77.5), hd=(12.5, -81), fist=True,
+                f_sh=(4, -80), f_el=(15, -79), f_wr=(26, -80), f_hd=(29.5, -80.5), f_fist=True,
+                hip=(-0.5, -51.5), kn=(-4.5, -27), an=(-10.5, -4), toe=(-2.2, 0),
+                f_hip=(0.8, -51.5), f_kn=(8.5, -28), f_an=(10, -4), f_toe=(18.6, 0)),
+    "cross": mkpose(neck=(4.2, -82), head=(6.8, -90), chest=(4.2, -73), waist=(1.8, -61), pelvis=(0, -51.5),
+                    sh=(3.0, -80), el=(18, -79), wr=(34, -80.5), hd=(39, -81), fist=True,
+                    f_sh=(2.0, -80), f_el=(5.0, -67), f_wr=(11.5, -75), f_hd=(14, -78), f_fist=True, **GUARD_LEGS),
+    "hook": mkpose(neck=(3.2, -82), head=(5.5, -90), chest=(3.4, -73), waist=(1.4, -61), pelvis=(0, -51.5),
+                 sh=(2.0, -79.5), el=(10, -79), wr=(20, -80), hd=(22, -84), fist=True,
+                 f_sh=(2.4, -80), f_el=(5.5, -66), f_wr=(12.5, -72.5), f_hd=(15.5, -75.5), f_fist=True, **GUARD_LEGS),
+    "hit": mkpose(neck=(-2.6, -82.5), head=(-6, -89.5), tilt=-0.5, chest=(-1.4, -74), waist=(-0.6, -61), pelvis=(0, -51.5),
+                sh=(-2.5, -79.5), el=(-6, -67), wr=(-2, -58), hd=(0.5, -54.5), fist=True,
+                f_sh=(-1.5, -80), f_el=(3, -69), f_wr=(10, -73), f_hd=(13, -74), f_fist=True, **GUARD_LEGS),
+    "arms_up": mkpose(el=(-15, -98), wr=(-27, -116), hd=(-30, -122), fist=True, f_el=(15, -98), f_wr=(26, -117),
+                    f_hd=(29, -123), f_fist=True, head=(1.9, -93), tilt=-0.18),        # a V, clear of his face
+    "sit": mkpose(neck=(3, -60), head=(5, -68.5), chest=(2.6, -51), waist=(1, -38.5), pelvis=(0, -28.5),
+                sh=(2.4, -57), el=(4, -41), wr=(12, -33.5), hd=(17.5, -32.5), f_sh=(3.4, -57), f_el=(5.5, -41),
+                f_wr=(13.5, -34), f_hd=(19, -33.5), hip=(0, -28.5), kn=(19, -29), an=(18, -4), toe=(26.6, 0),
+                f_hip=(1, -28.5), f_kn=(20.5, -29.5), f_an=(21, -4), f_toe=(29.6, 0)),
+    "sit_bed": mkpose(neck=(-1, -60), head=(1.5, -68.5), tilt=0.12, chest=(-0.6, -51), waist=(-0.4, -38.5), pelvis=(0, -28.5),
+                    sh=(-1, -57), el=(-1.6, -41), wr=(4, -31), hd=(9, -30), f_sh=(0, -57), f_el=(0.6, -41),
+                    f_wr=(6.5, -31), f_hd=(11.5, -30.5), hip=(0, -28.5), kn=(20, -29), an=(40, -28), toe=(42, -36),
+                    f_hip=(1, -28.5), f_kn=(21, -29.5), f_an=(41, -28.5), f_toe=(43, -36.5)),
+    "run_a": mkpose(neck=(4, -82), head=(6.8, -90), chest=(3.6, -73), waist=(1.6, -61), pelvis=(0, -51),
+                  sh=(1.6, -79.5), el=(-4.5, -68), wr=(-1, -58), hd=(1.5, -56), fist=True,
+                  f_sh=(2.4, -80), f_el=(9, -71), f_wr=(13, -79), f_hd=(14, -82), f_fist=True,
+                  hip=(-0.5, -51), kn=(10, -35), an=(6, -17), toe=(14, -15),
+                  f_hip=(0.5, -51), f_kn=(-3, -27), f_an=(-13, -10), f_toe=(-7, -5)),
+    "run_b": mkpose(neck=(4, -83), head=(6.8, -91), chest=(3.6, -74), waist=(1.6, -62), pelvis=(0, -52.5),
+                  sh=(1.6, -80.5), el=(-1.5, -64), wr=(3.5, -53), hd=(5.5, -50), fist=True,
+                  f_sh=(2.4, -81), f_el=(2, -65), f_wr=(8, -57), f_hd=(10, -55), f_fist=True,
+                  hip=(-0.5, -52.5), kn=(4, -28), an=(-1, -5), toe=(7.5, -1),
+                  f_hip=(0.5, -52.5), f_kn=(7, -34), f_an=(-1, -20), f_toe=(5, -17)),
+    "sit_low": mkpose(neck=(4, -54), head=(6.5, -62.5), tilt=0.15, chest=(3.2, -45), waist=(1.2, -32.5), pelvis=(0, -9),
+                    sh=(3, -51), el=(9, -38), wr=(15, -27), hd=(19.5, -24), f_sh=(4, -51), f_el=(10.5, -38.5), f_wr=(16.5, -27.5),
+                    f_hd=(21, -24.5), hip=(0, -9), kn=(15, -26), an=(16, -4), toe=(24.6, 0),
+                    f_hip=(1, -9), f_kn=(16.5, -26.5), f_an=(19, -4), f_toe=(27.6, 0)),
+    "walk_a": mkpose(neck=(1.4, -84), head=(3.2, -92.5), chest=(1.4, -75), el=(-4.5, -65), wr=(-5, -50), hd=(-4.6, -43),
+                   f_el=(4.5, -65), f_wr=(9, -51), f_hd=(10.5, -44.5), hip=(-0.4, -51.5), kn=(-5, -27.5), an=(-10, -5), toe=(-2, -1.5),
+                   f_hip=(0.6, -51.5), f_kn=(6.5, -28), f_an=(9, -4), f_toe=(17.5, 0)),
+    "walk_b": mkpose(neck=(1.4, -84.6), head=(3.2, -93.1), chest=(1.4, -75.6), el=(-1.8, -64.6), wr=(-0.6, -49.6), hd=(0.4, -42.6),
+                   f_el=(1.6, -64.6), f_wr=(3.6, -49.6), f_hd=(4.6, -43), hip=(-0.4, -52.6), kn=(2.6, -28.4), an=(-0.6, -4.4), toe=(8.4, 0),
+                   f_hip=(0.6, -52.6), f_kn=(3.0, -33), f_an=(-3.0, -13), f_toe=(5, -10)),
+}
+
+
+def _ik(a, b, l1, l2, bend):
+    """the middle joint between a and b for limbs of length l1, l2; bend +1 puts it in front (+x), -1 behind"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = max(0.01, min(math.hypot(dx, dy), l1 + l2 - 0.01))
+    c = (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)
+    ang = math.atan2(dy, dx) - bend * math.acos(max(-1.0, min(1.0, c)))
+    return (a[0] + math.cos(ang) * l1, a[1] + math.sin(ang) * l1)
+
+
+def _swing(sh, th, fold, l1=16.5, l2=15.0, l3=6.5):
+    """an arm hanging from the shoulder, swung th forward, the forearm folded fold further"""
+    el = (sh[0] + math.sin(th) * l1, sh[1] + math.cos(th) * l1)
+    wr = (el[0] + math.sin(th + fold) * l2, el[1] + math.cos(th + fold) * l2)
+    hd = (wr[0] + math.sin(th + fold) * l3, wr[1] + math.cos(th + fold) * l3)
+    return el, wr, hd
+
+
+WALK_STRIDE = 26.0        # how far a planted foot travels back under him in half a walk
+RUN_REACH = 18.0          # ...and half the ground a running foot covers while it's down
+RUN_STANCE = 0.36         # share of a running stride a foot is on the ground
+CYCLE_N = 8               # drawings in a walk or a run
+WALK_SPEED = 32.0         # units a second (a man is 100 units tall)
+RUN_SPEED = 72.0
+
+
+def _foot(ph, stance, reach, lift, run=False):
+    """(x, lift) of one foot, relative to the hip, at this point of the stride"""
+    if ph < stance:
+        return reach - 2 * reach * (ph / stance), 0.0
+    u = (ph - stance) / (1 - stance)
+    e = u * u * (3 - 2 * u)
+    x = -reach + 2 * reach * e
+    if run:
+        x -= 6 * math.sin(math.pi * u) * (1 - u)          # the heel kicks up behind before it comes through
+    return x, lift * math.sin(math.pi * u)
+
+
+def cycle_pose(kind, i, n=CYCLE_N):
+    ph = i / float(n)
+    run = kind == "run"
+    stance = RUN_STANCE if run else 0.5
+    reach = RUN_REACH if run else WALK_STRIDE / 2
+    lift = 15.0 if run else 6.0
+    bob = (1.6 * math.cos(4 * math.pi * ph)) if not run else (-2.2 * math.cos(4 * math.pi * ph))
+    hy = -52 + bob - (3.0 if run else 0.0)
+    lean = 4.0 if run else 1.4
+    p = dict(POSE_BASE)
+    p.update(pelvis=(0, hy), waist=(0.4 + lean * 0.3, hy - 10), chest=(lean * 0.8 + 0.6, hy - 23),
+             neck=(lean + 0.2, hy - 32), head=(lean + 2.2, hy - 40.5), tilt=0.0)
+    for pre, off in (("", 0.0), ("f_", 0.5)):
+        fx, fl = _foot((ph + off) % 1.0, stance, reach, lift, run)
+        hip = (-0.5 if pre == "" else 0.7, hy)
+        an = (hip[0] + fx, -4 - fl)
+        toe_ang = 0.0 if fl < 0.5 else (0.5 * math.sin(math.pi * min(1.0, fl / lift)) if not run else 0.7)
+        toe = (an[0] + math.cos(toe_ang) * 9.0, an[1] + 4 - math.sin(toe_ang) * 9.0 + (0 if fl < 0.5 else 0))
+        if fl < 0.5:
+            toe = (an[0] + 9.0, 0.0)
+        kn = _ik(hip, an, 25.0, 23.5, 1)
+        p[pre + "hip"], p[pre + "kn"], p[pre + "an"], p[pre + "toe"] = hip, kn, an, toe
+    sh_y = hy - 29
+    for pre, sgn, dx in (("", -1, -0.6), ("f_", 1, 0.6)):
+        swing = math.cos(2 * math.pi * ph) * sgn                  # the arm goes back as the leg on its side goes forward
+        if run:
+            el, wr, hd = _swing((lean + dx, sh_y), 0.75 * swing, -1.55, 14.5, 13.0, 5.5)
+        else:
+            el, wr, hd = _swing((lean * 0.6 + dx, sh_y), 0.42 * swing, 0.25)
+        p[pre + "sh"], p[pre + "el"], p[pre + "wr"], p[pre + "hd"] = (lean * 0.6 + dx, sh_y), el, wr, hd
+        p[pre + "fist"] = run
+    return p
+
+
+for _i in range(CYCLE_N):
+    CINE_POSES["walk%d" % _i] = cycle_pose("walk", _i)
+    CINE_POSES["run%d" % _i] = cycle_pose("run", _i)
+# how many drawings a unit of ground is worth: the feet stay where they're put
+CYCLE_PER_UNIT = {"walk": CYCLE_N / (2.0 * WALK_STRIDE * LEG_K), "run": CYCLE_N * RUN_STANCE / (2.0 * RUN_REACH * LEG_K)}
+
+
+# ------------------------------------------------------------ people
+CINE_LOOKS = {   # the same colours they have in the ring
+    "you": dict(skin=(232, 164, 110), hair=(46, 32, 40), hairdo="fade", build=1.0, face="young"),
+    "doc": dict(skin=(176, 124, 86), hair=(226, 226, 232), hairdo="receding", build=0.94, face="old",
+                beard="mustache", stoop=True, glasses=True),
+    "vince": dict(skin=(236, 196, 160), hair=(126, 124, 132), hairdo="slick", build=0.98, face="sharp"),
+    "cruz": dict(skin=(206, 140, 96), hair=(30, 24, 32), hairdo="pomp", build=0.97, face="young"),
+    "reyes": dict(skin=(196, 128, 88), hair=(26, 22, 28), hairdo="bald", build=1.08, face="hard", beard="beard"),
+    "cutman": dict(skin=(214, 160, 120), hair=(70, 60, 56), hairdo="bald", build=1.08, face="hard", beard="stubble"),
+    "thug": dict(skin=(120, 84, 64), hair=(24, 20, 22), hairdo="fade", build=1.14, face="hard", beard="stubble"),
+}
+
+CINE_OUTFITS = {
+    "suit": dict(top="jacket", col=(46, 52, 72), shirt=(236, 236, 240), tie=(150, 36, 46), trousers=(42, 48, 66),
+                 shoes=(26, 22, 24), square=(236, 236, 240)),
+    "grey_suit": dict(top="jacket", col=(108, 110, 118), shirt=(236, 236, 240), tie=(32, 36, 58), trousers=(100, 102, 110),
+                      shoes=(52, 32, 24)),
+    "black_suit": dict(top="jacket", col=(30, 30, 36), shirt=(234, 234, 238), tie=(200, 154, 52), trousers=(28, 28, 34),
+                       shoes=(16, 14, 16), square=(200, 154, 52)),
+    "white_suit": dict(top="jacket", col=(232, 228, 218), shirt=(36, 36, 44), tie=None, trousers=(228, 224, 214),
+                       shoes=(236, 232, 226), chain=True),
+    "coat": dict(top="coat", col=(178, 138, 92), under=(108, 110, 118), shirt=(236, 236, 240), tie=(32, 36, 58),
+                 trousers=(100, 102, 110), shoes=(52, 32, 24)),
+    "tracksuit": dict(top="track", col=(34, 44, 84), stripe=(236, 236, 240), trousers=(34, 44, 84), shoes=(234, 234, 238),
+                      leg_stripe=True),
+    "hoodie": dict(top="hoodie", col=(74, 76, 86), trousers=(48, 52, 68), shoes=(44, 44, 48)),
+    "hood_up": dict(top="hoodie", col=(74, 76, 86), trousers=(48, 52, 68), shoes=(44, 44, 48), hood=True),
+    "cardigan": dict(top="cardigan", col=(122, 88, 62), shirt=(210, 204, 188), trousers=(80, 76, 72), shoes=(48, 34, 28)),
+    "parka": dict(top="parka", col=(154, 50, 42), fur=(206, 192, 166), trousers=(42, 46, 58), shoes=(72, 52, 38)),
+    "trunks": dict(top=None, trunks=(196, 40, 52), band=(240, 240, 236), boots=(232, 232, 236), gloves=(196, 40, 52)),
+    "wraps": dict(top=None, trunks=(196, 40, 52), band=(240, 240, 236), boots=(232, 232, 236), wraps=(236, 236, 232)),
+    "robe": dict(top="robe", col=(196, 40, 52), trim=(240, 240, 236), trunks=(196, 40, 52), boots=(232, 232, 236),
+                 gloves=(196, 40, 52)),
+    "gown": dict(top="gown", col=(168, 194, 206)),
+    "training": dict(top="tank", col=(232, 230, 222), trousers=(34, 44, 84), stripe=(236, 236, 240), leg_stripe=True,
+                     shoes=(234, 234, 238), wraps=(236, 236, 232)),
+    "gold_robe": dict(top="robe", col=(226, 176, 54), trim=(30, 26, 34), trunks=(226, 176, 54), boots=(30, 26, 34),
+                      gloves=(44, 40, 54)),
+    "tank": dict(top="tank", col=(232, 230, 222), trousers=(58, 74, 110), shoes=(44, 42, 46)),
+    "sweats": dict(top="sweat", col=(92, 96, 104), trousers=(70, 72, 80), shoes=(40, 40, 44)),
+    "doc_coat": dict(top="coat", col=(70, 66, 64), under=(122, 88, 62), shirt=(210, 204, 188), tie=None,
+                     trousers=(80, 76, 72), shoes=(48, 34, 28), hat=(84, 78, 70)),
+}
+
+HEAD_U = 30.0      # head height, units: a third of him, like the sprites
+
+
+def head_shape(face):
+    """profile, facing right, centre (0, 0), unit = head height: round, like the sprites' heads"""
+    j = {"young": 0.0, "old": 0.01, "sharp": -0.02, "hard": 0.035}[face]
+    return [(-0.12, 0.50), (-0.32, 0.41), (-0.46, 0.20), (-0.50, -0.04), (-0.45, -0.28), (-0.28, -0.46),
+            (-0.02, -0.52), (0.22, -0.46), (0.37, -0.30), (0.43, -0.10), (0.44, 0.04), (0.48, 0.11), (0.445, 0.17),
+            (0.44 + j * 0.5, 0.26), (0.40 + j, 0.37), (0.30 + j, 0.46), (0.12, 0.51)]
+
+
+class Painter:
+    """Draws one layer of a person. A dry run first (dry=True) only measures what would be drawn, so the
+    surface it then paints on is no bigger than the layer itself."""
+    def __init__(self, scale, ox, oy):
+        self.k = scale * SS
+        self.ox, self.oy = ox, oy
+        self.dx = self.dy = 0
+        self.dry = False
+        self.bb = None
+
+    def P(self, p):
+        return (self.ox + p[0] * self.k - self.dx, self.oy + p[1] * self.k - self.dy)
+
+    def grow(self, pts, pad=0.0):
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        box = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        b = self.bb
+        self.bb = box if b is None else (min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3]))
+
+    def poly(self, s, col, pts, smooth=0):
+        if smooth:
+            pts = chaikin(pts, smooth)
+        q = [self.P(p) for p in pts]
+        if self.dry:
+            self.grow(q)
+        else:
+            pygame.draw.polygon(s, col, q)
+
+    def tube(self, s, col, pts, widths, smooth=1, caps=(True, True)):
+        q = [self.P(p) for p in tube(pts, widths, smooth, caps)]
+        if self.dry:
+            self.grow(q)
+        else:
+            pygame.draw.polygon(s, col, q)
+
+    def circle(self, s, col, p, r):
+        c = self.P(p)
+        rr = max(1, r * self.k)
+        if self.dry:
+            self.grow([c], rr + 1)
+        else:
+            pygame.draw.circle(s, col, c, rr)
+
+    def lines(self, s, col, pts, w, smooth=0):
+        if smooth:
+            pts = chaikin(pts, smooth, closed=False)
+        q = [self.P(p) for p in pts]
+        wid = max(1, int(round(w * self.k)))
+        if self.dry:
+            self.grow(q, wid)
+            return
+        pygame.draw.lines(s, col, False, q, wid)
+        if wid > 2:
+            for p in q:
+                pygame.draw.circle(s, col, p, wid / 2.0)
+
+
+def _frame(a, b):
+    """unit vectors along a->b and across it"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = math.hypot(dx, dy) or 1.0
+    return (dx / d, dy / d), (-dy / d, dx / d)
+
+
+def draw_person(who, outfit, pname, height_px, light=(1.0, -0.45), key=(255, 240, 220), amb=(92, 100, 140),
+                rim=(150, 190, 255), mouth=0, blink=False, look=None, fit_over=None, ybot=4, parts=False):
+    """This person, facing right, height_px tall, lit. ybot: the lowest row (units, feet at 0) worth drawing -
+    a close-up does not need his shoes. -> (surface, feet) or, with parts, a Figure."""
+    L = dict(CINE_LOOKS[who])
+    fit = dict(CINE_OUTFITS[outfit])
+    for k, v in (look or {}).items():
+        if k.startswith("fit:"):
+            fit[k[4:]] = v
+        elif k.startswith("kit:"):              # his own colours: trunks, gloves, boots - and the robe matches the trunks
+            part = k[4:]
+            if part in fit:
+                fit[part] = v
+            if part == "trunks" and fit.get("top") == "robe":
+                fit["col"] = v
+        else:
+            L[k] = v
+    if fit_over:
+        fit.update(fit_over)
+    p = chibify(CINE_POSES[pname])
+    b = L.get("build", 1.0) * CINE_BULK
+    b_arm, b_leg = b * 0.74, b * 0.9           # (limbs a touch slimmer than the body, or the sleeves bulge)
+    scale = height_px / 100.0
+    W, H = int(110 * scale) + 8, int((132 + ybot) * scale) + 8
+    fx, fy = W * 0.46, H - 4 - ybot * scale
+    if pname == "sit_bed":
+        W = int(100 * scale) + 8
+    pa = Painter(scale, fx * SS, fy * SS)
+    S2 = (W * SS, H * SS)
+    skin = L["skin"]
+    skin_d = _shade(skin, -0.22)
+    top = fit.get("top")
+    col = fit.get("col")
+    boxer = "trunks" in fit
+    bare_arms = (boxer and top != "robe") or top in ("gown", "tank")
+    bare_chest = boxer and top is None
+    if L.get("stoop") and pname in ("stand", "pockets", "arms_crossed", "gesture", "point", "lean"):
+        for k in ("neck", "head", "sh", "f_sh"):
+            p[k] = (p[k][0] + 1.2, p[k][1] + 0.8)
+        for k in ("el", "wr", "hd", "f_el", "f_wr", "f_hd"):
+            p[k] = (p[k][0] + 0.6, p[k][1] + 0.6)
+
+    def arm(s, pre):
+        b = b_arm
+        far = pre == "f_"
+        sh, el, wr, hd = p[pre + "sh"], p[pre + "el"], p[pre + "wr"], p[pre + "hd"]
+        if far:
+            sh = (sh[0] - 1.6, sh[1] + 0.2)
+        fist = p[pre + "fist"]
+        # flesh: shoulder, upper arm, forearm
+        covered = top and not bare_arms
+        if not covered:
+            pa.tube(s, skin, [sh, _lp(sh, el, 0.35), el], [3.3 * b, 3.1 * b, 2.2 * b])
+            pa.tube(s, skin, [el, _lp(el, wr, 0.28), wr], [2.3 * b, 2.6 * b, 1.6 * b])
+        else:
+            pa.tube(s, skin, [_lp(el, wr, 0.7), wr], [1.9 * b, 1.6 * b])
+        if bare_arms:
+            u, v = _frame(sh, el)
+            pa.lines(s, skin_d, [_add(_lp(sh, el, 0.15), v, 2.6 * b), _add(_lp(sh, el, 0.45), v, 2.2 * b)], 0.3, 0)
+        gloves = fit.get("gloves")
+        u, v = _frame(wr, hd)
+        if gloves:
+            c0 = _add(wr, u, -0.6)
+            G = lambda a, bb: _add(_add(c0, u, a * CINE_HANDS), v, bb * CINE_HANDS)
+            shape = [G(-2.2, -2.7), G(1.0, -3.3), G(4.0, -4.0), G(7.2, -3.4), G(8.6, -1.2), G(8.4, 1.4),
+                     G(6.6, 3.5), G(3.4, 3.9), G(2.6, 4.6), G(1.0, 4.3), G(0.8, 2.8), G(-2.2, 2.7)]
+            pa.poly(s, gloves, shape, smooth=2)
+            pa.poly(s, fit.get("trim", _shade(gloves, -0.25)), [G(-2.6, -2.8), G(0.4, -3.1), G(0.4, 3.0), G(-2.6, 2.8)], smooth=0)
+            pa.lines(s, _shade(gloves, -0.3), [G(2.0, 2.6), G(4.2, 1.6), G(7.0, 1.8)], 0.35, 1)
+            pa.lines(s, _shade(gloves, 0.35), [G(3.0, -2.8), G(6.4, -2.4)], 0.5, 0)
+        elif fist:
+            c0 = wr
+            G = lambda a, bb: _add(_add(c0, u, a * CINE_HANDS), v, bb * CINE_HANDS)
+            pa.poly(s, skin, [G(-0.6, -1.7), G(2.2, -2.2), G(4.0, -1.6), G(4.3, 0.6), G(3.4, 2.0), G(0.6, 2.0), G(-0.6, 1.5)], smooth=2)
+            pa.lines(s, skin_d, [G(3.2, -1.2), G(3.4, 1.4)], 0.25, 0)
+            if fit.get("wraps"):
+                pa.poly(s, fit["wraps"], [G(-0.8, -1.8), G(2.0, -2.0), G(2.0, 2.0), G(-0.8, 1.6)])
+        elif fit.get("wraps"):
+            c0 = wr
+            G = lambda a, bb: _add(_add(c0, u, a * CINE_HANDS), v, bb * CINE_HANDS)
+            pa.poly(s, fit["wraps"], [G(-1.6, -1.8), G(2.2, -2.2), G(4.0, -1.6), G(4.3, 0.6), G(3.4, 2.0), G(0.6, 2.0), G(-1.6, 1.7)], smooth=2)
+            pa.lines(s, _shade(fit["wraps"], -0.2), [G(0.0, -1.8), G(1.0, 1.9)], 0.22, 0)
+            pa.lines(s, _shade(fit["wraps"], -0.2), [G(1.6, -2.0), G(2.4, 2.0)], 0.22, 0)
+        else:
+            G = lambda a, bb: _add(_add(wr, u, a * CINE_HANDS), v, bb * CINE_HANDS)
+            pa.poly(s, skin, [G(-0.4, -1.5), G(2.5, -1.7), G(5.2, -1.2), G(7.0, -0.4), G(6.8, 0.6), G(4.4, 1.3),
+                              G(2.0, 1.6), G(-0.4, 1.5)], smooth=2)
+            pa.poly(s, skin, [G(0.8, 1.0), G(2.6, 2.4), G(3.6, 2.4), G(2.6, 0.8)], smooth=1)       # thumb
+            pa.lines(s, skin_d, [G(4.6, -0.7), G(6.4, -0.2)], 0.2, 0)
+        if top == "gown":
+            pa.tube(s, col, [_lp(sh, el, 0.02), _lp(sh, el, 0.5)], [3.9 * b, 3.6 * b], 1, (True, False))
+        if top and not bare_arms:
+            sl = col
+            cuff = _lp(el, wr, 0.92 if top not in ("robe",) else 0.62)
+            wide = {"coat": 1.22, "parka": 1.34, "hoodie": 1.2, "robe": 1.3, "cardigan": 1.12, "track": 1.12, "jacket": 1.06,
+                    "sweat": 1.16}[top]
+            ws = 3.7 * b * wide
+            pa.tube(s, sl, [_lp(sh, el, 0.34 if far else 0.28), _lp(sh, el, 0.55), el, _lp(el, cuff, 0.5), cuff],
+                    [ws * 1.02, ws * 0.94, ws * 0.84, ws * 0.8, ws * 0.74], 2, (True, False))
+            uu, vv = _frame(el, cuff)
+            dark = _shade(sl, -0.22)
+            # folds at the elbow, pulled toward the inside of the bend
+            pa.lines(s, dark, [_add(el, vv, ws * 0.5), _add(_lp(el, cuff, 0.2), vv, ws * 0.1)], 0.3, 0)
+            pa.lines(s, dark, [_add(_lp(sh, el, 0.8), vv, ws * 0.6), _add(_lp(el, cuff, 0.08), vv, -ws * 0.1)], 0.25, 0)
+            if top == "jacket" or top == "coat":
+                pa.tube(s, fit["shirt"], [cuff, _add(cuff, uu, 0.9)], [ws * 0.6, ws * 0.58], 0, (False, False))
+            if top in ("track", "parka", "hoodie"):
+                pa.tube(s, dark, [_add(cuff, uu, -1.0), cuff], [ws * 0.74, ws * 0.72], 0, (False, False))
+            if top == "track":
+                u1, v1 = _frame(sh, el)
+                for off in (-0.55, 0.35):
+                    o = (v1[0] * (-ws + 0.9 + off), v1[1] * (-ws + 0.9 + off))
+                    o2 = (vv[0] * (-ws * 0.8 + 0.9 + off), vv[1] * (-ws * 0.8 + 0.9 + off))
+                    pa.lines(s, fit["stripe"], [_add(sh, o), _add(el, o), _add(_add(cuff, uu, -1.0), o2)], 0.42, 0)
+            if top == "robe":
+                pa.tube(s, fit["trim"], [_add(cuff, uu, -1.6), cuff], [ws * 0.76, ws * 0.74], 0, (False, False))
+
+    def leg(s, pre):
+        b = b_leg
+        hip, kn, an, toe = p[pre + "hip"], p[pre + "kn"], p[pre + "an"], p[pre + "toe"]
+        trousers = fit.get("trousers")
+        d = 1 if toe[0] >= an[0] - 0.5 else -1
+        u, v = _frame(an, toe)
+        F = lambda a, bb: _add(_add(an, u, a * 1.35), v, bb * 1.6)
+        flen = math.hypot(toe[0] - an[0], toe[1] - an[1])
+        shoes = fit.get("shoes") or fit.get("boots")
+        # flesh (under trousers it still gives the knee its shape)
+        pa.tube(s, skin, [hip, _lp(hip, kn, 0.42), kn], [6.0 * b, 5.4 * b, 3.6 * b])
+        pa.tube(s, skin, [kn, _lp(kn, an, 0.28), an], [3.5 * b, 4.1 * b, 2.0 * b])
+        if shoes:
+            boot = "boots" in fit
+            if boot:
+                uu, vv = _frame(kn, an)
+                pa.tube(s, shoes, [_lp(kn, an, 0.62), an], [3.0 * b, 2.7 * b], 0, (False, True))
+                pa.lines(s, _shade(shoes, -0.25), [_add(_lp(kn, an, 0.66), vv, -2.4), _add(_lp(kn, an, 0.95), vv, -2.4)], 0.3)
+            ft = [F(-2.6, 2.4), F(-2.8, -1.8), F(1.0, -2.6), F(flen * 0.55, -1.6), F(flen * 0.92, -0.9), F(flen + 0.4, 0.8),
+                  F(flen + 0.2, 2.6), F(-2.6, 2.7)]
+            pa.poly(s, shoes, ft, smooth=1)
+            pa.poly(s, _shade(shoes, -0.45), [F(-2.7, 1.9), F(flen + 0.3, 1.9), F(flen + 0.2, 2.7), F(-2.6, 2.8)])   # sole
+            pa.lines(s, _shade(shoes, 0.3), [F(1.6, -2.2), F(flen * 0.75, -1.2)], 0.3, 0)
+        else:
+            pa.poly(s, skin, [F(-2.2, 2.0), F(-2.0, -1.6), F(flen * 0.6, -1.0), F(flen, 0.6), F(flen, 2.0)], smooth=1)
+        if trousers:
+            uu, vv = _frame(kn, an)
+            bottom = _add(an, uu, 1.6)
+            pa.tube(s, trousers, [_add(hip, (0, -1)), _lp(hip, kn, 0.5), kn, _lp(kn, bottom, 0.5), bottom],
+                    [6.4 * b, 5.4 * b, 4.4 * b, 4.1 * b, 4.2 * b], 2, (True, False))
+            dk = _shade(trousers, -0.2)
+            pa.lines(s, _shade(trousers, 0.12), [_lp(hip, kn, 0.25), _lp(hip, kn, 0.98), _lp(kn, an, 0.9)], 0.28, 0)  # crease
+            pa.lines(s, dk, [_add(kn, vv, -3.2), _add(_lp(kn, an, 0.12), vv, -1.0)], 0.3, 0)                          # knee fold
+            pa.lines(s, dk, [_add(bottom, vv, -3.6), _add(_lp(kn, an, 0.9), vv, -1.2)], 0.25, 0)                      # the break
+            if fit.get("leg_stripe"):
+                u1, v1 = _frame(hip, kn)
+                for off in (-0.5, 0.4):
+                    pa.lines(s, fit.get("stripe", (236, 236, 240)), [_add(hip, v1, -5.6 + off), _add(kn, vv, -3.9 + off),
+                                                                      _add(bottom, vv, -3.7 + off)], 0.4, 0)
+
+    def torso(s):
+        n, ch, wa, pe = p["neck"], p["chest"], p["waist"], p["pelvis"]
+        if top is not None and top not in ("tank",):
+            return                                   # (covered up: no skin under the clothes to peek out)
+        if top == "tank":                            # (only the shoulders and chest show round a vest)
+            pa.tube(s, skin, [n, ch, wa], [(4.4 * b, 3.4 * b), (5.8 * b, 6.8 * b), (4.2 * b, 5.0 * b)], 2, (True, False))
+            return
+        pa.tube(s, skin, [n, ch, wa, pe], [(4.4 * b, 3.4 * b), (5.8 * b, 6.8 * b), (4.2 * b, 5.0 * b), (5.8 * b, 5.2 * b)], 2)
+        if bare_chest:
+            pa.lines(s, skin_d, [_add(ch, (2.2, 2.6)), _add(ch, (4.6, 4.0)), _add(ch, (6.4, 3.0))], 0.32, 1)   # pec
+            pa.lines(s, skin_d, [_add(wa, (3.6, -4.5)), _add(wa, (4.6, 0.0)), _add(wa, (4.2, 4.0))], 0.26, 1)  # abs
+            pa.lines(s, _shade(skin, 0.2), [_add(n, (2.6, 2.2)), _add(ch, (6.0, -2.4))], 0.3, 1)
+            pa.lines(s, skin_d, [_add(ch, (-5.4, -1.0)), _add(wa, (-4.4, -1.0))], 0.3, 1)                    # back
+
+    def boxer_bottom(s):
+        tr = fit["trunks"]
+        wa, pe = p["waist"], p["pelvis"]
+        for pre in ("f_", ""):
+            hip, kn = p[pre + "hip"], p[pre + "kn"]
+            end = _lp(hip, kn, 0.46)
+            pa.tube(s, _shade(tr, -0.12) if pre else tr, [_add(hip, (0, -5.5)), hip, end], [6.2 * b, 6.3 * b, 5.8 * b], 1, (False, False))
+            uu, vv = _frame(hip, end)
+            pa.tube(s, _shade(tr, -0.3), [_add(end, uu, -1.0), end], [6.0 * b, 6.0 * b], 0, (False, False))
+        top_y = wa[1] + 2.0
+        x0, x1 = wa[0] - 5.0 * b, wa[0] + 5.4 * b
+        pa.poly(s, fit.get("band", (240, 240, 236)), [(x0, top_y), (x1, top_y - 0.3), (x1 + 0.2, top_y + 2.4), (x0, top_y + 2.6)], smooth=0)
+        pa.poly(s, tr, [(x0, top_y + 2.6), (x1 + 0.2, top_y + 2.4), (x1 + 0.6, top_y + 6), (x0 - 0.8, top_y + 6)], smooth=0)
+        pa.lines(s, _shade(fit.get("band", (240, 240, 236)), -0.25), [(x0, top_y + 1.3), (x1 + 0.1, top_y + 1.0)], 0.2)
+
+    def clothes_body(s):
+        n, ch, wa, pe = p["neck"], p["chest"], p["waist"], p["pelvis"]
+        if boxer and top is None:
+            boxer_bottom(s)
+            return
+        if top == "robe":
+            boxer_bottom(s)
+        length = {"coat": 24, "robe": 20, "parka": 13, "hoodie": 7.5, "cardigan": 10, "track": 6.5, "jacket": 9.5, "gown": 22,
+                  "tank": 8.5, "sweat": 7.0}[top]
+        bag = {"coat": 1.14, "robe": 1.16, "parka": 1.24, "hoodie": 1.16, "cardigan": 1.08, "track": 1.07, "jacket": 1.04, "gown": 1.12,
+               "tank": 1.02, "sweat": 1.14}[top]
+        hem = (pe[0] + (0.6 if top != "coat" else 1.6), pe[1] + length)
+        if pname.startswith("sit"):              # sitting: a long coat or gown drapes over the lap, a short top doesn't
+            hem = (pe[0] + (length * 0.9 if top in ("gown", "coat", "robe") else 3.0), pe[1] + 1.0)
+        flare = 2.0 if top in ("coat", "robe", "gown") else 0.4
+        widths = [(4.8 * b * bag, 3.4 * b * bag), (6.0 * b * bag, 7.1 * b * bag), (4.8 * b * bag, 5.7 * b * bag),
+                  (5.9 * b * bag, 5.8 * b * bag), (5.9 * b * bag + flare, 5.9 * b * bag + flare)]
+        spine = [_add(n, (-0.4, -0.6)), ch, wa, pe, hem]
+        widths[0] = (4.2 * b, 3.0 * b)              # the slope of the shoulders, neck to arm
+        pa.tube(s, col, spine, widths, 2, (True, False))
+        if top in ("jacket", "coat", "track", "cardigan"):          # the collar, standing up round the back of the neck
+            pa.tube(s, _shade(col, -0.1), [_add(n, (-3.0, 0.4)), _add(n, (-1.2, -1.0)), _add(n, (1.0, -0.4)), _add(n, (2.0, 1.4))],
+                    [0.8, 0.9, 0.8, 0.6], 1)
+        dk = _shade(col, -0.22)
+        lt = _shade(col, 0.14)
+        if top in ("jacket", "coat"):
+            if top == "coat":
+                # the jacket under the open coat: a strip down the front
+                ucol = fit["under"]
+                pa.poly(s, ucol, [_add(n, (2.4, 1.6)), _add(ch, (7.4 * b, 0.5)), _add(wa, (6.0 * b, 0)), _add(pe, (6.2 * b, 2)),
+                                  _add(pe, (4.0 * b, 2)), _add(wa, (3.2 * b, 0)), _add(ch, (3.6 * b, 2.0))], smooth=1)
+            sh_col = fit["shirt"]
+            v_bot = _add(ch, (6.3 * b, 5.6))
+            pa.poly(s, sh_col, [_add(n, (0.8, -1.4)), _add(n, (2.8, -0.6)), _add(ch, (7.2 * b * bag - 0.4, -1.2)), v_bot,
+                                _add(ch, (3.6, 1.2))], smooth=1)
+            if fit.get("tie"):
+                pa.poly(s, fit["tie"], [_add(n, (2.4, 0.5)), _add(n, (3.6, 0.2)), _add(ch, (7.0 * b, 2.2)), _add(ch, (6.6 * b, 6.6)),
+                                        _add(ch, (5.6 * b, 2.4))], smooth=0)
+                pa.poly(s, _shade(fit["tie"], -0.25), [_add(n, (2.4, 0.4)), _add(n, (3.7, 0.1)), _add(n, (3.5, 1.5)), _add(n, (2.6, 1.6))])
+            if fit.get("chain"):
+                pa.lines(s, (232, 192, 84), [_add(n, (1.4, 0.4)), _add(n, (3.2, 3.4)), _add(n, (4.6, 0.6))], 0.35, 1)
+            jc = col if top == "jacket" else fit["col"]
+            lap_d = _shade(jc, -0.3)
+            # the lapel: from the collar, round the chest, to the button
+            lap = [_add(n, (0.2, -0.8)), _add(n, (1.2, 2.6)), _add(ch, (2.4, 0.4)), _add(ch, (4.6, 3.4)), v_bot,
+                   _add(wa, (5.4 * b, 0.6))]
+            pa.poly(s, _shade(jc, 0.1), [lap[1], _add(n, (3.2, 3.8)), _add(ch, (6.0 * b, 1.6)), lap[3], lap[2]], smooth=1)
+            pa.lines(s, lap_d, lap, 0.42, 1)
+            pa.lines(s, lap_d, [_add(n, (1.2, 2.6)), _add(n, (2.4, 2.8)), _add(n, (3.2, 3.8))], 0.3, 0)         # the notch
+            if top == "jacket":
+                pa.circle(s, _shade(jc, -0.45), _add(wa, (5.3 * b, 1.4)), 0.45)
+                pa.lines(s, dk, [_add(pe, (0.0, -1.4)), _add(pe, (4.2, -1.6))], 0.32, 0)                       # pocket flap
+                pa.lines(s, dk, [_add(wa, (3.6, 1.0)), _add(wa, (1.6, -2.6))], 0.24, 0)                         # pull lines
+                pa.lines(s, dk, [_add(wa, (3.8, 2.2)), _add(wa, (1.0, 0.4))], 0.2, 0)
+                if fit.get("square"):
+                    pa.poly(s, fit["square"], [_add(ch, (3.0, 1.6)), _add(ch, (4.6, 1.2)), _add(ch, (4.4, 2.6)), _add(ch, (3.0, 2.6))])
+                pa.lines(s, dk, [_add(ch, (2.6, 2.6)), _add(ch, (5.4, 2.4))], 0.28, 0)                          # breast pocket
+            else:
+                pa.poly(s, _shade(col, -0.08), [_add(n, (-4.2, -3.2)), _add(n, (0.6, -2.8)), _add(n, (2.6, 2.2)),
+                                                  _add(n, (0.4, 5.0)), _add(n, (-4.6, 2.2))], smooth=1)          # coat collar, up
+                pa.lines(s, _shade(col, -0.3), [_add(wa, (-5.6 * b * bag, 3.2)), _add(wa, (6.4 * b, 3.2))], 0.6, 0)  # belt
+                pa.lines(s, _shade(col, -0.3), [_add(pe, (6.8 * b * bag, -1)), _add(hem, (7.4 * b * bag, -0.5))], 0.3, 0)
+                pa.lines(s, dk, [_add(pe, (-2, 6)), _add(hem, (-3, -1))], 0.25, 0)
+                pa.lines(s, dk, [_add(pe, (2.5, 8)), _add(hem, (3, -1))], 0.22, 0)
+        elif top == "track":
+            pa.lines(s, lt, [_add(n, (2.2, -0.8)), _add(ch, (6.6 * b, 1.0)), _add(wa, (5.6 * b, 0)), _add(hem, (6.2 * b, -0.4))], 0.3, 1)
+            pa.poly(s, _shade(col, -0.08), [_add(n, (-3.8, -2.6)), _add(n, (3.0, -1.8)), _add(n, (2.8, 1.4)), _add(n, (-3.8, 0.8))], smooth=1)
+            pa.tube(s, dk, [_add(hem, (0, -1.4)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+            pa.lines(s, fit["stripe"], [_add(n, (-3.6, -1.8)), _add(n, (2.8, -1.0))], 0.3, 0)
+            pa.lines(s, dk, [_add(wa, (2.0, 1.2)), _add(wa, (-1.6, -2.4))], 0.24, 0)
+        elif top == "hoodie":
+            if not fit.get("hood"):                                                      # the hood, down, on his shoulders
+                pa.poly(s, _shade(col, -0.1), [_add(n, (-5.6, -1.2)), _add(n, (-2.4, -3.0)), _add(n, (1.6, -1.8)), _add(n, (2.6, 0.6)),
+                                                 _add(n, (0.6, 3.0)), _add(n, (-4.6, 3.4)), _add(n, (-6.4, 1.6))], smooth=2)
+                pa.lines(s, _shade(col, -0.3), [_add(n, (-4.8, 0.4)), _add(n, (-1.0, 0.8)), _add(n, (1.6, 0.2))], 0.3, 1)
+            pa.lines(s, dk, [_add(wa, (2.0, 1.0)), _add(wa, (6.6 * b, 2.0)), _add(pe, (6.8 * b, 4.6))], 0.35, 0)   # pocket
+            pa.lines(s, (222, 222, 228), [_add(n, (2.4, 1.0)), _add(n, (2.8, 6.4))], 0.3, 0)                         # drawstring
+            pa.tube(s, dk, [_add(hem, (0, -1.6)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+        elif top == "cardigan":
+            pa.poly(s, fit["shirt"], [_add(n, (0.6, -1.2)), _add(n, (2.8, -0.6)), _add(ch, (7.1 * b, -1.2)), _add(ch, (5.8, 6.4)),
+                                      _add(ch, (3.2, 1.2))], smooth=1)
+            pa.lines(s, dk, [_add(n, (1.0, 0.5)), _add(ch, (4.4, 2.2)), _add(wa, (5.2 * b, 0.4)), _add(hem, (6.0 * b, -0.6))], 0.5, 1)
+            for yy in (-4.2, 0, 4.2):
+                pa.circle(s, _shade(col, -0.45), _add(wa, (5.4 * b, yy)), 0.42)
+            for k in range(5):                                                           # the knit
+                pa.lines(s, _shade(col, -0.1), [_add(ch, (-5.0 + k * 2.4, 4)), _add(pe, (-5.0 + k * 2.4, 2))], 0.15, 0)
+            pa.tube(s, dk, [_add(hem, (0, -1.6)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+        elif top == "parka":
+            pa.poly(s, fit["fur"], [_add(n, (-5.4, -5.0)), _add(n, (1.0, -5.6)), _add(n, (3.6, -0.6)), _add(n, (-5.6, 1.4))], smooth=2)
+            pa.lines(s, dk, [_add(wa, (-5.8, 1.0)), _add(wa, (7.2, 1.0))], 0.4, 0)
+            pa.lines(s, dk, [_add(ch, (-4, 4)), _add(ch, (6, 6))], 0.3, 0)
+            pa.lines(s, lt, [_add(n, (2.6, 0)), _add(ch, (7.6, 2)), _add(hem, (7.0, -0.5))], 0.3, 1)
+        elif top == "robe":
+            tr = fit["trim"]
+            pa.lines(s, tr, [_add(n, (-0.8, -1.2)), _add(n, (2.6, 1.0)), _add(ch, (4.6, 4.2)), _add(wa, (6.6 * b, 2.0)),
+                             _add(hem, (7.6, -0.6))], 0.9, 1)
+            pa.lines(s, _shade(col, -0.3), [_add(wa, (-5.4, 0.8)), _add(wa, (6.4, 0.8))], 0.8, 0)
+            pa.lines(s, _shade(col, -0.3), [_add(wa, (2.0, 1.0)), _add(wa, (3.4, 6.0))], 0.5, 0)            # the belt's tail
+            pa.tube(s, tr, [_add(hem, (0, -1.6)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+            pa.lines(s, lt, [_add(ch, (-3.0, -1.0)), _add(pe, (-3.4, 0)), _add(hem, (-4, -2))], 0.4, 1)       # satin sheen
+            for k in range(3):
+                pa.lines(s, dk, [_add(pe, (-3 + k * 3.2, 3)), _add(hem, (-4 + k * 3.8, -1.5))], 0.25, 0)
+        elif top == "tank":
+            pa.poly(s, skin, [_add(n, (-3.0, -1.0)), _add(n, (2.4, -1.0)), _add(ch, (5.6 * b, -2.0)), _add(ch, (2.0, 1.0)), _add(ch, (-3.4, -1.0))],
+                    smooth=1)                                                                  # the bare top of the chest and back
+            pa.lines(s, col, [_add(n, (-0.4, -0.8)), _add(ch, (0.4, -2.0)), _add(ch, (1.0, 1.0))], 1.1, 1)   # the strap
+            pa.lines(s, dk, [_add(wa, (2.0, 1.4)), _add(wa, (-1.4, -2.0))], 0.24, 0)
+            pa.tube(s, dk, [_add(hem, (0, -1.2)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+        elif top == "sweat":
+            pa.lines(s, dk, [_add(n, (-3.4, -0.6)), _add(n, (0.0, -1.2)), _add(n, (2.4, 0.2))], 0.6, 1)
+            pa.tube(s, dk, [_add(hem, (0, -1.8)), hem], [(widths[-1][0], widths[-1][1])] * 2, 0, (False, False))
+            pa.lines(s, dk, [_add(wa, (2.0, 1.0)), _add(wa, (-1.6, -2.4))], 0.26, 0)
+        elif top == "gown":
+            pa.lines(s, dk, [_add(n, (-3, -1)), _add(n, (3, -1))], 0.4, 0)
+            for k in range(4):
+                pa.lines(s, dk, [_add(ch, (-3 + k * 2.6, 4)), _add(hem, (-4 + k * 3, -1))], 0.2, 0)
+
+    def head(s, mouth_open=0, blinking=False):
+        n = p["neck"]
+        hc = p["head"]
+        tilt = p.get("tilt", 0.0) + (0.10 if L.get("stoop") else 0.0)
+        k = HEAD_U
+        T = lambda q: _rot((q[0] * k, q[1] * k), tilt, hc)
+        ink = _shade(skin, -0.55)
+        # neck, collar behind it
+        pa.tube(s, skin, [(n[0] - 0.6, n[1] + 1.5), T((-0.04, 0.40))], [3.4 * b, 3.1 * b], 0)
+        pa.lines(s, skin_d, [_add(n, (1.6, -0.4)), T((0.16, 0.48))], 0.3, 0)
+        pa.poly(s, skin, [T(q) for q in head_shape(L["face"])], smooth=2)
+        # the jaw and cheekbone, in shadow
+        pa.lines(s, _shade(skin, 0.18), [T((0.30, -0.36)), T((0.37, -0.18))], 0.5, 0)        # forehead catches the light
+        # ear
+        pa.poly(s, _shade(skin, -0.06), [T(q) for q in ((-0.15, -0.05), (-0.04, -0.08), (0.01, 0.06), (-0.03, 0.20), (-0.12, 0.18),
+                                                        (-0.16, 0.05))], smooth=2)
+        pa.lines(s, _mixc(skin, skin_d, 0.8), [T((-0.075, -0.02)), T((-0.045, 0.07)), T((-0.085, 0.14))], 0.22, 1)
+        # eye: big and simple, like the sprites'
+        if blinking:
+            pa.lines(s, ink, [T((0.25, 0.02)), T((0.33, 0.03))], 0.9, 0)
+        else:
+            pa.poly(s, (244, 240, 232), [T(q) for q in ((0.235, -0.04), (0.30, -0.075), (0.355, -0.035), (0.35, 0.06), (0.29, 0.085),
+                                                        (0.24, 0.05))], smooth=1)
+            pa.poly(s, (34, 22, 20), [T(q) for q in ((0.285, -0.06), (0.345, -0.04), (0.345, 0.065), (0.29, 0.075))], smooth=1)
+            pa.circle(s, (255, 255, 255), T((0.322, -0.03)), 0.55)
+            pa.lines(s, ink, [T((0.225, -0.045)), T((0.30, -0.085)), T((0.365, -0.04))], 0.75, 1)
+        # brow
+        bc = L["hair"] if L.get("hairdo") != "bald" else _shade(skin, -0.5)
+        if L.get("face") == "old":
+            bc = (196, 196, 202)
+        pa.tube(s, _shade(bc, -0.1), [T((0.20, -0.13)), T((0.30, -0.155)), T((0.39, -0.12))], [0.7, 1.1, 0.7], 0)
+        # cheek, mouth
+        pa.circle(s, _mixc(skin, (230, 120, 110), 0.22), T((0.26, 0.20)), 1.6)
+        lip = _mixc(skin, (150, 70, 70), 0.3)
+        if mouth_open:
+            pa.poly(s, (70, 26, 30), [T(q) for q in ((0.33, 0.27), (0.44, 0.265), (0.43, 0.33), (0.35, 0.33))], smooth=1)
+        else:
+            pa.lines(s, _shade(lip, -0.35), [T((0.35, 0.29)), T((0.435, 0.285))], 0.7, 0)
+        if L.get("face") in ("old",):
+            pa.lines(s, skin_d, [T((0.20, -0.22)), T((0.34, -0.23))], 0.4, 0)
+        # facial hair
+        if L.get("beard") == "mustache":
+            mc = _shade(L["hair"], -0.18)
+            pa.poly(s, mc, [T(q) for q in ((0.32, 0.245), (0.37, 0.19), (0.47, 0.19), (0.46, 0.245), (0.40, 0.255), (0.35, 0.27))], smooth=1)
+        if L.get("beard") == "stubble":
+            pa.poly(s, _mixc(skin, L["hair"], 0.22), [T(q) for q in ((-0.04, 0.14), (0.10, 0.24), (0.30, 0.31), (0.43, 0.32), (0.41, 0.42),
+                                                                   (0.34, 0.49), (0.13, 0.51), (-0.02, 0.40))], smooth=2)
+            pa.lines(s, lip, [T((0.40, 0.25)), T((0.43, 0.25))], 0.25, 0)
+            pa.lines(s, ink, [T((0.35, 0.278)), T((0.435, 0.272))], 0.32, 0)
+        if L.get("beard") == "beard":
+            bd = _mixc(L["hair"], skin, 0.2)
+            pa.poly(s, bd, [T(q) for q in ((-0.07, 0.12), (0.05, 0.22), (0.22, 0.31), (0.33, 0.315), (0.43, 0.32), (0.415, 0.365),
+                                          (0.41 + 0.04, 0.43), (0.35, 0.51), (0.13, 0.535), (-0.04, 0.42))], smooth=2)
+            pa.poly(s, bd, [T(q) for q in ((0.335, 0.218), (0.465, 0.215), (0.45, 0.25), (0.34, 0.262))], smooth=1)
+            pa.lines(s, ink, [T((0.36, 0.28)), T((0.43, 0.275))], 0.3, 0)
+        # hair
+        hd_ = L.get("hairdo")
+        hcol = L["hair"]
+        hl = _shade(hcol, 0.28)
+        if hd_ == "fade":
+            pa.poly(s, hcol, [T(q) for q in ((0.33, -0.33), (0.22, -0.47), (-0.04, -0.56), (-0.32, -0.47), (-0.47, -0.22),
+                                            (-0.46, 0.04), (-0.32, 0.06), (-0.22, -0.10), (0.04, -0.22), (0.22, -0.28))], smooth=2)
+            pa.poly(s, _mixc(hcol, skin, 0.5), [T(q) for q in ((-0.46, 0.02), (-0.42, 0.28), (-0.28, 0.34), (-0.20, 0.04))], smooth=2)
+            pa.poly(s, _mixc(hcol, skin, 0.35), [T(q) for q in ((0.02, -0.20), (0.06, 0.03), (-0.02, 0.05), (-0.10, -0.12))], smooth=1)
+            pa.lines(s, hl, [T((0.18, -0.46)), T((-0.08, -0.53)), T((-0.30, -0.45))], 0.32, 1)
+        elif hd_ == "slick":
+            pa.poly(s, hcol, [T(q) for q in ((0.33, -0.36), (0.16, -0.54), (-0.12, -0.59), (-0.40, -0.45), (-0.51, -0.15),
+                                            (-0.47, 0.12), (-0.30, 0.06), (-0.18, -0.12), (0.10, -0.26), (0.26, -0.31))], smooth=2)
+            if L.get("temples"):
+                pa.poly(s, L["temples"], [T(q) for q in ((0.03, -0.24), (-0.18, -0.18), (-0.14, 0.02), (0.02, -0.03))], smooth=2)
+            for k2 in range(3):
+                pa.lines(s, hl, [T((0.26 - k2 * 0.05, -0.41 + k2 * 0.05)), T((-0.15 - k2 * 0.05, -0.48 + k2 * 0.08)),
+                                 T((-0.43, -0.25 + k2 * 0.09))], 0.24, 1)
+        elif hd_ == "pomp":
+            pa.poly(s, hcol, [T(q) for q in ((0.41, -0.40), (0.32, -0.63), (0.05, -0.71), (-0.30, -0.57), (-0.48, -0.26),
+                                            (-0.46, 0.06), (-0.30, 0.06), (-0.18, -0.12), (0.10, -0.24), (0.28, -0.30))], smooth=2)
+            pa.lines(s, hl, [T((0.33, -0.56)), T((0.05, -0.65)), T((-0.25, -0.53))], 0.32, 1)
+            pa.lines(s, hl, [T((0.30, -0.47)), T((0.02, -0.56))], 0.22, 1)
+        elif hd_ == "receding":
+            pa.poly(s, hcol, [T(q) for q in ((0.04, -0.30), (-0.16, -0.40), (-0.38, -0.36), (-0.485, -0.12),
+                                            (-0.45, 0.16), (-0.33, 0.13), (-0.30, -0.10), (-0.18, -0.20), (0.02, -0.22))], smooth=2)
+            pa.lines(s, _shade(hcol, -0.18), [T((-0.20, -0.30)), T((-0.40, -0.18))], 0.18, 1)
+            pa.lines(s, _shade(hcol, -0.18), [T((-0.36, -0.02)), T((-0.42, 0.10))], 0.18, 1)
+        elif hd_ == "bald":
+            pa.lines(s, _shade(skin, 0.38), [T((0.16, -0.44)), T((-0.10, -0.50)), T((-0.30, -0.40))], 0.6, 1)
+        if L.get("glasses"):
+            gl = (36, 32, 36)
+            pa.lines(s, gl, [T((0.215, -0.075)), T((0.37, -0.075)), T((0.365, 0.035)), T((0.225, 0.035)), T((0.215, -0.075))], 0.32)
+            pa.lines(s, gl, [T((0.215, -0.05)), T((-0.06, -0.03))], 0.3)
+        if fit.get("hat"):
+            hc2 = fit["hat"]
+            pa.poly(s, hc2, [T(q) for q in ((0.50, -0.30), (0.36, -0.42), (0.10, -0.55), (-0.25, -0.55), (-0.47, -0.40),
+                                           (-0.50, -0.24), (-0.20, -0.28), (0.20, -0.30))], smooth=2)
+            pa.lines(s, _shade(hc2, -0.35), [T((0.50, -0.30)), T((0.18, -0.31)), T((-0.20, -0.28))], 0.3, 1)
+        if fit.get("hood"):
+            hcl = col
+            pa.poly(s, hcl, [T(q) for q in ((0.36, -0.40), (0.20, -0.60), (-0.12, -0.64), (-0.44, -0.50), (-0.56, -0.18),
+                                           (-0.54, 0.24), (-0.34, 0.62), (0.02, 0.64), (0.04, 0.40), (-0.02, 0.10), (0.10, -0.22),
+                                           (0.30, -0.30))], smooth=2)
+            pa.lines(s, _shade(hcl, 0.12), [T((0.34, -0.38)), T((0.10, -0.24)), T((-0.02, 0.10)), T((0.04, 0.40))], 0.55, 1)
+            pa.lines(s, _shade(hcl, -0.3), [T((0.30, -0.33)), T((0.07, -0.20)), T((-0.05, 0.10)), T((0.0, 0.40))], 0.25, 1)
+
+    layers = [("far_arm", lambda s: arm(s, "f_"), True), ("far_leg", lambda s: leg(s, "f_"), True),
+              ("near_leg", lambda s: leg(s, ""), False), ("torso", lambda s: (torso(s), clothes_body(s)), False),
+              ("head", lambda s: head(s, mouth, blink), False), ("near_arm", lambda s: arm(s, ""), False)]
+    def bake(fn, far, rect=None):
+        """one layer: measured, painted on a surface just its size (2x), scaled down -> (part, where, rect)"""
+        if rect is None:
+            pa.dry, pa.bb = True, None
+            fn(None)
+            pa.dry = False
+            if pa.bb is None:
+                return None, None, None
+            pad = 4 * SS
+            x0, y0, x1, y1 = pa.bb
+            r = pygame.Rect(int(x0) - pad, int(y0) - pad, int(x1 - x0) + pad * 2 + 2, int(y1 - y0) + pad * 2 + 2)
+            r = r.clip(pygame.Rect((0, 0), S2))
+            r.x -= r.x % SS; r.y -= r.y % SS; r.w -= r.w % SS; r.h -= r.h % SS
+            if r.w <= 0 or r.h <= 0:
+                return None, None, None
+        else:
+            r = rect
+        s = pygame.Surface(r.size, pygame.SRCALPHA)
+        pa.dx, pa.dy = r.x, r.y
+        fn(s)
+        pa.dx = pa.dy = 0
+        _yield()
+        part = s if SS == 1 else pygame.transform.smoothscale(s, (r.w // SS, r.h // SS))
+        return part, (r.x // SS, r.y // SS), r
+
+    out = pygame.Surface((W, H), pygame.SRCALPHA)
+    front, front_at, heads, head_rect = None, (0, 0), {}, None
+    for name, fn, far in layers:
+        part, at, r = bake(fn, far)
+        if part is None:
+            continue
+        lit = light_layer(part, light, key, amb, rim, scale, 0.7 if far else 1.0)
+        outline_under(out, part, at, scale)
+        if name == "near_arm" and parts:
+            front, front_at = lit, at
+            continue
+        out.blit(lit, at)
+        if name == "head" and parts:
+            head_rect = r
+            heads[(mouth, blink)] = (lit, at)
+            for var in ((1, False), (0, True)):
+                vp, vat, _ = bake(lambda s: head(s, *var), False, r)
+                heads[var] = (light_layer(vp, light, key, amb, rim, scale), vat)
+    out = outline_figure(out, scale, (front, front_at) if front is not None else None)
+    if not parts:
+        return out, (int(fx), int(fy))
+    return Figure(out, front, front_at, heads, (int(fx), int(fy)))
+
+
+class Figure:
+    """A person, ready to draw: the body, the arm nearest the camera (drawn last), and the head with
+    its mouth open and its eyes shut, for talking and blinking. Facing right; flipped() faces left."""
+    def __init__(self, back, front, front_at, heads, feet):
+        self.back, self.front, self.front_at, self.heads, self.feet = back, front, front_at, heads, feet
+
+    def flipped(self):
+        w = self.back.get_width()
+        fl = lambda s: pygame.transform.flip(s, True, False)
+        heads = {k: (fl(img), (w - at[0] - img.get_width(), at[1])) for k, (img, at) in self.heads.items()}
+        front_at = (w - self.front_at[0] - self.front.get_width(), self.front_at[1]) if self.front else (0, 0)
+        return Figure(fl(self.back), fl(self.front) if self.front else None, front_at, heads,
+                      (w - self.feet[0], self.feet[1]))
+
+    def draw(self, c, x, y, mouth=0, blink=False):
+        """feet at (x, y)"""
+        ox, oy = int(x - self.feet[0]), int(y - self.feet[1])
+        c.blit(self.back, (ox, oy))
+        if mouth or blink:
+            img, at = self.heads.get((1 if mouth else 0, bool(blink) and not mouth), (None, None))
+            if img:
+                c.blit(img, (ox + at[0], oy + at[1]))
+        if self.front:
+            c.blit(self.front, (ox + self.front_at[0], oy + self.front_at[1]))
+
+
+def _yield():
+    """(the painter runs beside the game: let the game have a turn between the heavy steps)"""
+    time.sleep(0)
+
+
+def _blur(s, f):
+    w, h = s.get_size()
+    sm = pygame.transform.smoothscale(s, (max(1, w // f), max(1, h // f)))
+    return pygame.transform.smoothscale(sm, (w, h))
+
+
+def light_layer(s, light, key, amb, rim, scale, dim=1.0):
+    """flat colours -> shaded the way the ring sprites are: the colour itself, a shadow band down the side
+    away from the light, a bright pixel edge on the side facing it, a thin rim behind. No blur anywhere."""
+    m = pygame.mask.from_surface(s, 8)
+    lx, ly = light
+    tone = tuple(int(c * (0.5 + 0.5 * dim)) for c in _mixc(key, (255, 255, 255), 0.4))
+    out = s.copy()
+    out.fill(tone + (255,), special_flags=pygame.BLEND_RGBA_MULT)
+    d = max(2, int(round(scale * 2.6)))
+    back = m.copy()
+    back.erase(m, (int(round(lx * d)), int(round(ly * d))))
+    shade = tuple(int(c * 0.62 + 40) for c in _mixc(amb, (255, 255, 255), 0.55))
+    sh = back.to_surface(setcolor=shade + (255,), unsetcolor=(255, 255, 255, 255))
+    out.blit(sh, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+    e = max(1, int(round(scale * 0.55)))
+    edge = m.copy()
+    edge.erase(m, (int(round(-lx * e)), int(round(-ly * e))))
+    out.blit(edge.to_surface(setcolor=(46, 40, 30, 255), unsetcolor=(0, 0, 0, 0)), (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    r = m.copy()
+    dr = max(1, int(round(scale * 0.4)))
+    r.erase(m, (int(round(lx * dr)), int(round(ly * dr * 0.5))))
+    out.blit(r.to_surface(setcolor=tuple(int(c * 0.22 * dim) for c in rim) + (255,), unsetcolor=(0, 0, 0, 0)), (0, 0),
+             special_flags=pygame.BLEND_RGB_ADD)
+    return out
+
+
+_KERNELS = {}
+
+
+def _kernel(w):
+    if w not in _KERNELS:
+        k = pygame.mask.Mask((2 * w + 1, 2 * w + 1))
+        for y in range(2 * w + 1):
+            for x in range(2 * w + 1):
+                if (x - w) ** 2 + (y - w) ** 2 <= w * w + w:
+                    k.set_at((x, y))
+        _KERNELS[w] = k
+    return _KERNELS[w]
+
+
+def outline_under(out, s, at, scale):
+    """a soft 1-pixel line where one part overlaps another (an arm across the body), like the sprites"""
+    m = pygame.mask.from_surface(s, 8)
+    grown = m.convolve(_kernel(1))
+    line = grown.to_surface(setcolor=CINE_OUTLINE + (120,), unsetcolor=(0, 0, 0, 0))
+    out.blit(line, (at[0] - 1, at[1] - 1))
+
+
+def outline_figure(out, scale, extra=None):
+    """the sprites' dark outline round the whole person (and round anything drawn in front of him)"""
+    w = max(1, int(round(scale * 0.42)))
+    m = pygame.mask.from_surface(out, 8)
+    if extra is not None:
+        img, at = extra
+        m.draw(pygame.mask.from_surface(img, 8), at)
+    grown = m.convolve(_kernel(w))
+    ring = grown.to_surface(setcolor=CINE_OUTLINE + (255,), unsetcolor=(0, 0, 0, 0))
+    framed = pygame.Surface(out.get_size(), pygame.SRCALPHA)
+    framed.blit(ring, (-w, -w))
+    framed.blit(out, (0, 0))
+    return framed
+
+
+def drop_shadow(out, s, at, light, scale):
+    """The soft shadow a part drops on whatever is already drawn behind it (only where something is)."""
+    m = pygame.mask.from_surface(s, 8)
+    w, h = s.get_size()
+    pad = int(scale * 2) + 2
+    sh = pygame.Surface((w + pad * 2, h + pad * 2), pygame.SRCALPHA)
+    sh.fill((255, 255, 255, 255))
+    sh.blit(m.to_surface(setcolor=(84, 80, 104, 255), unsetcolor=(255, 255, 255, 255)), (pad, pad))
+    sh = _blur(sh, max(2, int(scale * 1.2)))
+    off = (at[0] - pad + int(-light[0] * scale * 1.1), at[1] - pad + int(-light[1] * scale * 1.1) + int(scale * 0.5))
+    out.blit(sh, off, special_flags=pygame.BLEND_RGB_MULT)
+
+
+# ------------------------------------------------------------ fonts
+_FONTS = {}
+
+
+def pfont(size):
+    """the game's own type: the plain font, no smoothing (it is scaled up with the rest of the picture)"""
+    k = ("pixel", size)
+    if k not in _FONTS:
+        _FONTS[k] = pygame.font.Font(None, size)
+    return _FONTS[k]
+
+
+def cfont(size, bold=False, kind="ui"):
+    """The cinema's type: a condensed sports face for everything, a heavier one for titles."""
+    k = (size, bold, kind)
+    if k not in _FONTS:
+        names = {"ui": ("bahnschrift", "segoeui", "arial"), "title": ("impact", "bahnschrift", "arialblack"),
+                 "serif": ("georgia", "timesnewroman")}[kind]
+        path = None
+        for n in names:
+            path = pygame.font.match_font(n)
+            if path:
+                break
+        try:
+            f = pygame.font.Font(path, size)
+        except (OSError, TypeError):
+            f = pygame.font.Font(None, int(size * 1.3))
+        f.set_bold(bold)
+        _FONTS[k] = f
+    return _FONTS[k]
+
+
+# ------------------------------------------------------------ painting the sets
+SET_W, SET_H = 2400, 1000        # a set is painted once, bigger than the screen, and the camera looks at part of it
+SET_FLOOR_Y = 860                      # where the stage floor is (world y = 0) ...
+SET_U = 3.4                          # ... and how many set pixels one unit is (a man is 100 units)
+_GLOW = {}
+
+
+def vgrad(s, rect, stops, steps=14):
+    """vertical gradient through (t, colour) stops - in bands, the way old pixel art does it"""
+    x, y, w, h = rect
+    for i in range(h):
+        t = i / max(1, h - 1)
+        if steps:
+            t = round(t * steps) / float(steps)
+        for k in range(len(stops) - 1):
+            if stops[k][0] <= t <= stops[k + 1][0]:
+                a, b = stops[k], stops[k + 1]
+                u = (t - a[0]) / max(1e-6, b[0] - a[0])
+                s.fill(_mixc(a[1], b[1], u), (x, y + i, w, 1))
+                break
+
+
+def glow(r, col, k=1.0, fall=2.0):
+    """a soft round light, black outside - add it on (BLEND_RGB_ADD)"""
+    key = (int(r), col, round(k, 2), fall)
+    if key not in _GLOW:
+        n = 48
+        base = pygame.Surface((n, n))
+        for y in range(n):
+            for x in range(n):
+                d = math.hypot(x - n / 2 + 0.5, y - n / 2 + 0.5) / (n / 2)
+                v = max(0.0, 1.0 - d) ** fall * k
+                v = round(v * 6) / 6.0                   # rings, not a smooth fade
+                base.set_at((x, y), tuple(min(255, int(c * v)) for c in col))
+        _GLOW[key] = pygame.transform.smoothscale(base, (max(2, int(r * 2)), max(2, int(r * 2))))
+    return _GLOW[key]
+
+
+def add_glow(s, xy, r, col, k=1.0, fall=2.0, sy=1.0):
+    g = glow(r, col, k, fall)
+    if sy != 1.0:
+        g = pygame.transform.smoothscale(g, (g.get_width(), max(2, int(g.get_height() * sy))))
+    s.blit(g, (int(xy[0] - g.get_width() / 2), int(xy[1] - g.get_height() / 2)), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def add_beam(s, pts, col, k=0.5, soft=10):
+    """a shaft of light through the polygon pts (added, blurred)"""
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    x0, y0 = int(min(xs)) - soft * 4, int(min(ys)) - soft * 4
+    w, h = int(max(xs)) - x0 + soft * 8, int(max(ys)) - y0 + soft * 8
+    b = pygame.Surface((w, h))
+    pygame.draw.polygon(b, tuple(int(c * k) for c in col), [(p[0] - x0, p[1] - y0) for p in pts])
+    s.blit(_blur(b, soft), (x0, y0), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def windows(s, rect, cols, rows, rnd, lit=0.3, warm=(255, 196, 120), dark=(30, 30, 46), tv=0.08, pad=0.35):
+    x, y, w, h = rect
+    cw, ch = w / cols, h / rows
+    for i in range(cols):
+        for j in range(rows):
+            r = pygame.Rect(int(x + i * cw + cw * pad / 2), int(y + j * ch + ch * pad / 2), max(1, int(cw * (1 - pad))),
+                            max(1, int(ch * (1 - pad))))
+            v = rnd.random()
+            if v < lit:
+                c = _mixc(warm, (255, 240, 210), rnd.random() * 0.4)
+                c = _shade(c, -rnd.random() * 0.35)
+            elif v < lit + tv:
+                c = _mixc((90, 130, 230), (170, 200, 255), rnd.random())
+            else:
+                c = _shade(dark, rnd.random() * 0.12)
+            s.fill(c, r)
+
+
+def bricks(s, rect, col, mortar, bw=34, bh=13, rnd=None):
+    x, y, w, h = rect
+    s.fill(mortar, rect)
+    rnd = rnd or random.Random(3)
+    for j in range(h // bh + 1):
+        off = (bw // 2) * (j % 2)
+        for i in range(-1, w // bw + 2):
+            r = pygame.Rect(x + i * bw + off + 1, y + j * bh + 1, bw - 2, bh - 2).clip(rect)
+            if r.w > 0 and r.h > 0:
+                s.fill(_shade(col, (rnd.random() - 0.5) * 0.18), r)
+
+
+def silhouette(s, x, base, h, col, rnd, rim=None, arm=0):
+    """somebody in the crowd: a head and a pair of shoulders"""
+    sw = h * rnd.uniform(0.24, 0.3)
+    hr = h * 0.075
+    hy = base - h * 0.86
+    body = [(x - sw / 2, base), (x - sw / 2, hy + hr * 2.6), (x - sw * 0.3, hy + hr * 1.6), (x + sw * 0.3, hy + hr * 1.6),
+            (x + sw / 2, hy + hr * 2.6), (x + sw / 2, base)]
+    pygame.draw.polygon(s, col, chaikin(body, 1))
+    pygame.draw.ellipse(s, col, (x - hr, hy - hr * 1.15, hr * 2, hr * 2.3))
+    pygame.draw.rect(s, col, (x - hr * 0.5, hy + hr * 0.8, hr, hr * 1.2))
+    if arm:
+        ax = x + arm * sw * 0.4
+        pygame.draw.line(s, col, (ax, hy + hr * 2.4), (ax + arm * hr * 0.8, hy - hr * 2.4), max(2, int(hr * 0.8)))
+    if rim:
+        pygame.draw.arc(s, _mixc(rim, col, 0.45), (x - hr, hy - hr * 1.15, hr * 2, hr * 2.3), 0.5, 2.2, max(1, int(hr * 0.12)))
+
+
+def crowd(s, x0, x1, base, h, col, rnd, gap=0.55, rim=None, phones=0.0, arms=0.0):
+    x = x0
+    while x < x1:
+        hh = h * rnd.uniform(0.88, 1.08)
+        arm = rnd.choice((-1, 1)) if rnd.random() < arms else 0
+        silhouette(s, x, base + rnd.uniform(-4, 4), hh, _shade(col, rnd.uniform(-0.05, 0.08)), rnd, rim, arm)
+        if rnd.random() < phones:
+            px, py = x + rnd.uniform(-hh * 0.1, hh * 0.1), base - hh * rnd.uniform(0.7, 1.0)
+            pygame.draw.rect(s, (220, 236, 255), (px - 3, py - 5, 6, 10))
+            add_glow(s, (px, py), hh * 0.12, (120, 170, 255), 0.6)
+        x += hh * gap * rnd.uniform(0.7, 1.2)
+
+
+def text_on(s, txt, size, xy, col, kind="ui", bold=False, center=True, alpha=255, rot=0):
+    img = cfont(size, bold, kind).render(txt, True, col)
+    if rot:
+        img = pygame.transform.rotate(img, rot)
+    if alpha < 255:
+        img.set_alpha(alpha)
+    r = img.get_rect(center=xy) if center else img.get_rect(topleft=xy)
+    s.blit(img, r)
+    return r
+
+
+def floor_boards(s, y0, y1, col, n=26, vp=(1200, -400)):
+    """wooden boards running away from us"""
+    vgrad(s, (0, y0, SET_W, y1 - y0), [(0, _shade(col, -0.35)), (1, col)])
+    for i in range(-n, n * 2):
+        x1 = i * (SET_W / n)
+        t = (y0 - vp[1]) / (y1 - vp[1])
+        x0 = vp[0] + (x1 - vp[0]) * t
+        pygame.draw.line(s, _shade(col, -0.45), (x0, y0), (x1, y1), 2)
+    for j in range(12):
+        y = y0 + (y1 - y0) * (j / 12.0) ** 1.6
+        pygame.draw.line(s, _shade(col, -0.25), (0, y), (SET_W, y), 1)
+
+
+def _towers(s, rnd, y_base, col, x0=0, x1=SET_W, hmin=260, hmax=560, lit=0.25, wmin=150, wmax=260, warm=(255, 196, 120)):
+    x = x0
+    while x < x1:
+        w = rnd.randint(wmin, wmax)
+        h = rnd.randint(hmin, hmax)
+        s.fill(col, (x, y_base - h, w, h))
+        s.fill(_shade(col, 0.06), (x, y_base - h, w, 6))
+        windows(s, (x + 12, y_base - h + 18, w - 24, h - 30), max(3, w // 26), max(4, h // 30), rnd, lit, warm,
+                _shade(col, 0.05), tv=0.05)
+        x += w + rnd.randint(10, 70)
+
+
+def _darken_top(s, rect, a=150, p=1.4, col=(10, 6, 12)):
+    x, y, w, h = rect
+    sh = pygame.Surface((w, h), pygame.SRCALPHA)
+    for i in range(h):
+        sh.fill(col + (int(a * (1 - i / float(h)) ** p),), (0, i, w, 1))
+    s.blit(sh, (x, y))
+
+
+def set_flats(v):
+    rnd = random.Random(11)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 640), [(0, (10, 10, 26)), (0.7, (40, 30, 62)), (1, (96, 56, 70))])
+    add_glow(s, (1200, 640), 900, (120, 60, 40), 0.7, 1.4, 0.35)
+    _towers(s, rnd, 640, (26, 24, 44), -40, SET_W + 40, 300, 560, 0.22, 170, 280)
+    _towers(s, rnd, 700, (20, 18, 32), -80, SET_W + 80, 160, 300, 0.30, 220, 360)
+    s.fill((22, 20, 30), (0, 660, SET_W, 130))
+    for i in range(9):                                   # shuttered shops...
+        x = i * 280 + 30
+        pygame.draw.rect(s, (36, 34, 46), (x, 676, 220, 104))
+        for k in range(10):
+            pygame.draw.line(s, (28, 26, 36), (x, 680 + k * 10), (x + 220, 680 + k * 10), 2)
+    pygame.draw.rect(s, (60, 46, 30), (1500, 670, 240, 110))   # ...and the bodega, still open
+    pygame.draw.rect(s, (255, 214, 140), (1520, 690, 200, 70))
+    add_glow(s, (1620, 720), 260, (255, 170, 90), 0.8)
+    text_on(s, "BODEGA", 30, (1620, 656), (255, 80, 90), bold=True)
+    add_glow(s, (1620, 656), 120, (255, 60, 70), 0.6)
+    for i in range(0, SET_W, 22):                        # chain-link
+        pygame.draw.line(s, (52, 52, 66), (i, 784), (i + 40, 842), 1)
+        pygame.draw.line(s, (52, 52, 66), (i + 40, 784), (i, 842), 1)
+    pygame.draw.line(s, (70, 70, 84), (0, 784), (SET_W, 784), 3)
+    vgrad(s, (0, 842, SET_W, 22), [(0, (50, 48, 60)), (1, (38, 36, 48))])
+    s.fill((70, 68, 80), (0, 862, SET_W, 6))
+    vgrad(s, (0, 868, SET_W, 132), [(0, (20, 20, 30)), (1, (12, 12, 20))])
+    lx = 820                                             # the lamp
+    pygame.draw.rect(s, (30, 30, 38), (lx - 5, 380, 10, 482))
+    pygame.draw.line(s, (30, 30, 38), (lx, 386), (lx + 60, 370), 8)
+    pygame.draw.ellipse(s, (255, 214, 150), (lx + 40, 364, 52, 16))
+    add_glow(s, (lx + 66, 376), 120, (255, 180, 100), 1.0)
+    add_beam(s, [(lx + 50, 380), (lx + 84, 380), (lx + 260, 864), (lx - 120, 864)], (255, 170, 90), 0.22, 14)
+    for x, c in ((lx + 66, (255, 170, 90)), (1620, (255, 170, 90)), (1620, (255, 60, 70))):   # on the wet road
+        r = pygame.Surface((60, 120))
+        for y in range(120):
+            r.fill(tuple(int(cc * 0.35 * (1 - y / 120.0)) for cc in c), (0, y, 60, 1))
+        s.blit(_blur(r, 6), (x - 30, 872), special_flags=pygame.BLEND_RGB_ADD)
+    return dict(bg=s, light=((1.0, -0.5), (255, 196, 140), (64, 66, 104), (120, 140, 220)), rain=True)
+
+
+def set_garage(v):
+    rnd = random.Random(7)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 300), [(0, (18, 20, 22)), (1, (40, 44, 44))])
+    for i in range(7):                                   # beams across the low ceiling
+        s.fill(_shade((48, 52, 52), -0.2 + i * 0.05), (0, 40 + i * 38, SET_W, 12 + i * 2))
+    vgrad(s, (0, 300, SET_W, 420), [(0, (56, 62, 60)), (1, (34, 38, 38))])
+    for x in range(0, SET_W, 420):                       # pillars, hazard paint, the level
+        pygame.draw.rect(s, (74, 78, 76), (x + 120, 270, 120, 470))
+        pygame.draw.rect(s, (60, 64, 62), (x + 214, 270, 26, 470))
+        for k in range(6):
+            pygame.draw.polygon(s, (214, 170, 40) if k % 2 == 0 else (30, 30, 30),
+                                [(x + 120, 680 + k * 10), (x + 240, 640 + k * 10), (x + 240, 650 + k * 10), (x + 120, 690 + k * 10)])
+        text_on(s, "B2", 54, (x + 170, 420), (200, 196, 160), bold=True, alpha=200)
+    for x in range(-60, SET_W, 360):                     # parked cars, mostly shadows
+        y = 640
+        body = [(x, y + 80), (x + 10, y + 40), (x + 70, y + 30), (x + 110, y), (x + 230, y), (x + 270, y + 30), (x + 320, y + 40),
+                (x + 330, y + 80)]
+        pygame.draw.polygon(s, (24, 26, 30), chaikin(body, 2))
+        pygame.draw.polygon(s, (40, 46, 56), [(x + 120, y + 8), (x + 225, y + 8), (x + 258, y + 30), (x + 90, y + 30)])
+        for wx in (x + 60, x + 270):
+            pygame.draw.circle(s, (12, 12, 14), (wx, y + 84), 26)
+    vgrad(s, (0, 720, SET_W, 280), [(0, (48, 52, 50)), (1, (26, 28, 28))])
+    for i in range(-8, 18):
+        pygame.draw.line(s, (150, 140, 90), (600 + i * 150, 724), (300 + i * 260, 1000), 3)
+    for _ in range(14):
+        pygame.draw.ellipse(s, (30, 32, 32), (rnd.randint(0, SET_W), rnd.randint(760, 980), rnd.randint(60, 200), rnd.randint(14, 40)))
+    for x in (420, 1200, 1980):                          # the tubes, and their light on the floor
+        pygame.draw.rect(s, (236, 250, 240), (x - 80, 250, 160, 10), border_radius=4)
+        add_glow(s, (x, 255), 260, (170, 230, 200), 0.9, 1.6, 0.6)
+        add_beam(s, [(x - 80, 262), (x + 80, 262), (x + 340, 900), (x - 340, 900)], (150, 210, 190), 0.10, 18)
+    add_glow(s, (1200, 870), 520, (110, 150, 130), 0.5, 1.4, 0.25)
+    crowd(s, 120, 860, 900, 300, (16, 18, 20), rnd, 0.45, rim=(70, 100, 90), phones=0.18, arms=0.2)
+    crowd(s, 1560, 2300, 900, 300, (16, 18, 20), rnd, 0.45, rim=(70, 100, 90), phones=0.18, arms=0.2)
+    fg = pygame.Surface((SET_W, SET_H), pygame.SRCALPHA)
+    crowd(fg, -40, 520, 1080, 520, (8, 9, 10), rnd, 0.42, arms=0.15)
+    crowd(fg, 1900, 2500, 1080, 520, (8, 9, 10), rnd, 0.42, arms=0.15)
+    return dict(bg=s, fg=fg, light=((0.3, -1.0), (220, 250, 236), (60, 74, 76), (140, 220, 190)))
+
+
+def set_gym_ext(v):
+    rnd = random.Random(5)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 300), [(0, (52, 64, 110)), (0.6, (170, 120, 130)), (1, (250, 170, 120))])
+    _towers(s, rnd, 330, (120, 100, 130), 0, SET_W, 80, 200, 0.06, 160, 260, warm=(255, 210, 160))
+    bricks(s, (0, 300, SET_W, 562), (110, 58, 46), (70, 40, 34), 40, 15, rnd)
+    _darken_top(s, (0, 300, SET_W, 560), 140, 1.0, (0, 0, 0))
+    pygame.draw.rect(s, (36, 40, 46), (1300, 520, 190, 340))      # the door, the sign, CLOSED in the window
+    pygame.draw.rect(s, (60, 66, 74), (1300, 520, 190, 340), 6)
+    pygame.draw.rect(s, (90, 96, 104), (1450, 690, 22, 8))
+    pygame.draw.rect(s, (24, 22, 26), (1180, 380, 430, 100))
+    text_on(s, "IRON JAW", 64, (1395, 418), (236, 196, 110), kind="title")
+    text_on(s, "BOXING  -  EST. 1961", 22, (1395, 462), (220, 200, 160))
+    pygame.draw.rect(s, (40, 46, 60), (700, 520, 420, 240))
+    pygame.draw.rect(s, (70, 76, 86), (700, 520, 420, 240), 8)
+    for k in range(1, 3):
+        pygame.draw.line(s, (70, 76, 86), (700 + k * 140, 520), (700 + k * 140, 760), 6)
+    pygame.draw.rect(s, (230, 220, 196), (880, 600, 110, 56))
+    text_on(s, "CLOSED", 26, (935, 628), (180, 40, 40), bold=True)
+    s.fill((96, 92, 96), (1270, 846, 250, 16))
+    vgrad(s, (0, 862, SET_W, 138), [(0, (120, 110, 116)), (1, (70, 66, 76))])
+    lx = 2000
+    pygame.draw.rect(s, (40, 40, 48), (lx - 6, 300, 12, 562))
+    pygame.draw.ellipse(s, (255, 220, 170), (lx - 30, 292, 60, 18))
+    add_glow(s, (lx, 300), 140, (255, 190, 120), 0.8)
+    add_glow(s, (2400, 0), 900, (255, 150, 90), 0.5, 1.5)
+    return dict(bg=s, light=((1.0, -0.35), (255, 214, 176), (96, 96, 140), (255, 176, 140)))
+
+
+def set_gym(v):
+    rnd = random.Random(3)
+    dark = v == "night"
+    s = pygame.Surface((SET_W, SET_H))
+    bricks(s, (0, 0, SET_W, 770), (112, 60, 46) if not dark else (60, 36, 34), (74, 42, 36) if not dark else (40, 26, 26), 42, 16, rnd)
+    _darken_top(s, (0, 0, SET_W, 770))
+    wins = ((260, 120, 440, 400), (1560, 120, 440, 400))
+    for wx, wy, ww, wh in wins:                          # the big old windows
+        vgrad(s, (wx, wy, ww, wh), [(0, (20, 28, 54)), (1, (36, 44, 76))] if dark else [(0, (255, 214, 160)), (1, (255, 246, 220))])
+        for k in range(1, 4):
+            pygame.draw.line(s, (40, 34, 36), (wx + k * ww // 4, wy), (wx + k * ww // 4, wy + wh), 6)
+        for k in range(1, 5):
+            pygame.draw.line(s, (40, 34, 36), (wx, wy + k * wh // 5), (wx + ww, wy + k * wh // 5), 6)
+        pygame.draw.rect(s, (52, 44, 44), (wx - 10, wy - 10, ww + 20, wh + 20), 12)
+        pygame.draw.rect(s, (90, 80, 76), (wx - 16, wy + wh + 6, ww + 32, 14))
+    for x, y, c, t in ((820, 200, (200, 60, 50), "FIGHT NIGHT"), (1000, 230, (230, 200, 120), "HAYES"), (2120, 210, (60, 90, 160), "MAIN EVENT")):
+        r = pygame.Rect(x, y, 130, 180)
+        s.fill(_shade(c, -0.3 if dark else 0), r)
+        s.fill(_shade((236, 226, 200), -0.4 if dark else -0.05), r.inflate(-16, -100).move(0, 30))
+        text_on(s, t, 20, (r.centerx, r.y + 26), (30, 24, 24), bold=True)
+    pygame.draw.circle(s, (230, 226, 210) if not dark else (110, 106, 100), (1260, 170), 54)   # twenty to six
+    pygame.draw.circle(s, (40, 36, 36), (1260, 170), 54, 6)
+    for a, l in ((math.radians(-90 + 240), 30), (math.radians(-90 + 120 + 20), 44)):
+        pygame.draw.line(s, (30, 26, 26), (1260, 170), (1260 + math.cos(a) * l, 170 + math.sin(a) * l), 5)
+    pygame.draw.rect(s, (30, 40, 34), (1180, 300, 200, 130))
+    pygame.draw.rect(s, (90, 70, 50), (1180, 300, 200, 130), 6)
+    for k in range(4):
+        pygame.draw.line(s, (190, 196, 186), (1200, 324 + k * 26), (1200 + rnd.randint(80, 160), 324 + k * 26), 3)
+    s.fill((46, 34, 30), (0, 30, SET_W, 26))
+    for bx in (720, 2000):                               # bags
+        pygame.draw.line(s, (70, 66, 64), (bx, 56), (bx, 470), 5)
+        pygame.draw.rect(s, (120, 30, 34) if not dark else (60, 18, 22), (bx - 46, 470, 92, 272), border_radius=26)
+        pygame.draw.rect(s, (150, 50, 50) if not dark else (80, 30, 30), (bx - 30, 482, 18, 242), border_radius=8)
+        pygame.draw.rect(s, (40, 20, 20), (bx - 46, 506, 92, 10))
+        pygame.draw.rect(s, (40, 20, 20), (bx - 46, 700, 92, 10))
+    floor_boards(s, 770, SET_H, (126, 88, 58) if not dark else (60, 44, 34))
+    s.fill((40, 30, 26), (0, 764, SET_W, 10))
+    if dark:
+        pygame.draw.line(s, (30, 30, 30), (1200, 0), (1200, 210), 3)
+        pygame.draw.circle(s, (255, 220, 160), (1200, 222), 14)
+        add_glow(s, (1200, 222), 200, (255, 190, 120), 1.0)
+        add_glow(s, (1200, 860), 520, (200, 140, 90), 0.5, 1.4, 0.3)
+        light = ((0.2, -1.0), (255, 200, 150), (48, 46, 70), (100, 110, 170))
+    else:
+        for wx, wy, ww, wh in wins:                      # the dawn coming in, dust in it
+            add_beam(s, [(wx, wy), (wx + ww, wy), (wx + ww + 520, 900), (wx + 260, 960)], (255, 190, 120), 0.28, 16)
+            add_glow(s, (wx + ww // 2 + 360, 880), 300, (255, 170, 110), 0.5, 1.5, 0.3)
+        light = ((-1.0, -0.6), (255, 220, 180), (96, 84, 108), (255, 200, 150))
+    return dict(bg=s, light=light, dust=not dark)
+
+
+def set_street(v):
     rnd = random.Random(21)
-    for _ in range(14):                                          # long flat clouds
-        cx, cy = rnd.uniform(0, VW), rnd.uniform(12, SEA_Y - 20)
-        w, h = rnd.uniform(18, 54), rnd.uniform(2, 4)
-        col = _mix((255, 196, 150), (120, 70, 110), (cy - 12) / 60.0)
-        pygame.draw.ellipse(s, col, (cx, cy, w, h))
-        pygame.draw.ellipse(s, lighten(col, 0.25), (cx + 3, cy, w * 0.6, max(1, h - 1)))
-    for i, (x, w, h) in enumerate(((22, 46, 9), (250, 60, 12))):   # islands on the horizon
-        pts = [(x, SEA_Y), (x + w * 0.3, SEA_Y - h), (x + w * 0.55, SEA_Y - h * 0.6),
-               (x + w * 0.75, SEA_Y - h * 1.1), (x + w, SEA_Y)]
-        pygame.draw.polygon(s, (74, 52, 86), pts)
-    return s
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 680), [(0, (44, 56, 100)), (0.55, (160, 120, 140)), (1, (255, 178, 120))])
+    add_glow(s, (1700, 640), 500, (255, 170, 100), 0.9, 1.5)
+    _towers(s, rnd, 680, (110, 92, 124), -20, SET_W, 260, 500, 0.08, 170, 250, warm=(255, 210, 170))
+    _towers(s, rnd, 720, (76, 64, 92), -60, SET_W, 140, 300, 0.10, 220, 330, warm=(255, 210, 170))
+    s.fill((56, 50, 70), (0, 520, SET_W, 50))            # the overpass
+    s.fill((70, 62, 84), (0, 520, SET_W, 8))
+    for x in range(100, SET_W, 520):
+        s.fill((50, 44, 62), (x, 570, 60, 220))
+    vgrad(s, (0, 780, SET_W, 84), [(0, (110, 96, 110)), (1, (130, 112, 120))])
+    s.fill((150, 132, 136), (0, 860, SET_W, 8))
+    vgrad(s, (0, 868, SET_W, 132), [(0, (70, 60, 74)), (1, (40, 36, 50))])
+    for x in range(0, SET_W, 300):
+        pygame.draw.rect(s, (230, 210, 180), (x, 930, 120, 6))
+        pygame.draw.rect(s, (46, 40, 52), (x + 200, 430, 8, 432))
+        pygame.draw.line(s, (46, 40, 52), (x + 204, 436), (x + 244, 426), 5)
+    return dict(bg=s, light=((1.0, -0.3), (255, 206, 160), (110, 100, 140), (255, 190, 150)))
 
 
-def make_deck():
-    """The foredeck of the boat: planks, rail, and the shadow under the awning."""
-    s = pygame.Surface((VW, VH - DECK_Y), pygame.SRCALPHA)
-    h = s.get_height()
-    for y in range(h):
-        u = y / float(h)
-        s.fill(_mix((214, 182, 136), (154, 118, 80), u), (0, y, VW, 1))
-    for x in range(-8, VW, 17):                                  # planking
-        off = int((x // 17) % 2)
-        s.fill((126, 94, 62), (x + off, 0, 1, h))
-    for y in range(3, h, 9):
-        s.fill((178, 146, 104), (0, y, VW, 1))
-    s.fill((248, 246, 240), (0, 0, VW, 2))                       # the gunwale cap
-    s.fill((176, 172, 166), (0, 2, VW, 1))
-    return s
+def set_press(v):
+    rnd = random.Random(9)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 860), [(0, (10, 18, 46)), (1, (24, 40, 92))])
+    for j in range(7):                                   # the step-and-repeat wall
+        for i in range(12):
+            x, y = i * 220 + (110 if j % 2 else 0), 60 + j * 110
+            if (i + j) % 2:
+                text_on(s, "MARLOW", 34, (x, y), (226, 230, 240), kind="title", alpha=150)
+                text_on(s, "PROMOTIONS", 14, (x, y + 26), (200, 170, 90), alpha=150)
+            else:
+                pygame.draw.circle(s, (200, 160, 70), (x, y + 10), 20)
+                pygame.draw.circle(s, (24, 40, 92), (x + 8, y + 2), 8)
+                text_on(s, "FIGHT NIGHT", 14, (x, y + 42), (226, 230, 240), alpha=140)
+    banner = pygame.Rect(700, 140, 1000, 150)
+    pygame.draw.rect(s, (8, 10, 22), banner)
+    pygame.draw.rect(s, (200, 160, 70), banner, 4)
+    text_on(s, "CRUZ  vs  THE KID FROM THE FLATS", 54, (1200, 196), (240, 240, 246), kind="title")
+    text_on(s, "FRIDAY  -  LIVE  -  THE MARLOW PALACE", 24, (1200, 256), (200, 160, 70))
+    add_glow(s, (1200, 420), 900, (80, 110, 200), 0.5, 1.6, 0.6)
+    pygame.draw.polygon(s, (14, 14, 20), [(600, 860), (620, 640), (780, 640), (800, 860)])      # the podium
+    pygame.draw.rect(s, (40, 40, 52), (606, 630, 188, 14))
+    pygame.draw.circle(s, (200, 160, 70), (700, 720), 26)
+    pygame.draw.line(s, (60, 60, 70), (700, 630), (712, 560), 4)
+    pygame.draw.ellipse(s, (24, 24, 28), (700, 540, 26, 30))
+    vgrad(s, (0, 860, SET_W, 140), [(0, (30, 30, 40)), (1, (14, 14, 20))])
+    s.fill((60, 60, 76), (0, 858, SET_W, 4))
+    fg = pygame.Surface((SET_W, SET_H), pygame.SRCALPHA)
+    crowd(fg, -40, SET_W + 40, 1130, 440, (6, 6, 10), rnd, 0.5, arms=0.35)
+    for _ in range(9):                                   # cameras up over the heads
+        x, y = rnd.randint(0, SET_W), rnd.randint(760, 820)
+        pygame.draw.rect(fg, (14, 14, 18), (x - 30, y - 20, 60, 40), border_radius=6)
+        pygame.draw.circle(fg, (30, 30, 40), (x, y), 14)
+    return dict(bg=s, fg=fg, light=((-0.2, -0.6), (255, 250, 246), (96, 104, 150), (150, 180, 255)), flashes=True)
 
 
-class Yacht:
-    """The last scene: champion, trainer, open water, nothing left to prove."""
+def set_office(v):
+    rnd = random.Random(13)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, SET_H), [(0, (34, 24, 22)), (1, (20, 14, 14))])
+    for x in range(0, SET_W, 160):
+        s.fill((44, 30, 26), (x, 0, 150, 860))
+    win = pygame.Rect(820, 70, 1300, 600)                # the city, at night, from the top floor
+    vgrad(s, win, [(0, (6, 10, 26)), (1, (30, 30, 60))])
+    sub = s.subsurface(win)
+    _towers(sub, rnd, 600, (14, 18, 36), -20, win.w, 200, 520, 0.35, 90, 180, warm=(255, 214, 150))
+    for _ in range(80):
+        add_glow(sub, (rnd.randint(0, win.w), rnd.randint(380, 600)), rnd.randint(6, 18),
+                 rnd.choice(((255, 200, 120), (255, 255, 230), (255, 80, 70))), 0.8)
+    for k in range(1, 4):
+        pygame.draw.line(s, (16, 12, 12), (win.x + k * win.w // 4, win.y), (win.x + k * win.w // 4, win.bottom), 10)
+    pygame.draw.rect(s, (16, 12, 12), win, 14)
+    pygame.draw.rect(s, (180, 150, 80), (200, 180, 260, 340), 10)      # Reyes, framed
+    pygame.draw.rect(s, (130, 30, 34), (210, 190, 240, 320))
+    text_on(s, "REYES", 46, (330, 300), (240, 220, 160), kind="title")
+    text_on(s, "40-0", 34, (330, 360), (240, 220, 160), kind="title")
+    vgrad(s, (0, 860, SET_W, 140), [(0, (40, 18, 22)), (1, (24, 10, 14))])
+    add_glow(s, (1900, 610), 360, (255, 190, 110), 0.7, 1.6, 0.6)
+    fg = pygame.Surface((SET_W, SET_H), pygame.SRCALPHA)               # the desk he sits behind, the lamp on it
+    pygame.draw.rect(fg, (54, 32, 22), (1240, 760, 860, 20))
+    pygame.draw.rect(fg, (40, 24, 18), (1260, 780, 820, 100))
+    pygame.draw.rect(fg, (70, 44, 30), (1240, 760, 860, 5))
+    for k in range(3):
+        pygame.draw.rect(fg, (48, 28, 20), (1300 + k * 260, 796, 220, 54), 4)
+    pygame.draw.rect(fg, (30, 90, 60), (1840, 708, 120, 28), border_radius=10)
+    pygame.draw.line(fg, (180, 160, 90), (1900, 736), (1900, 760), 6)
+    pygame.draw.rect(fg, (230, 226, 210), (1480, 751, 140, 9))
+    return dict(bg=s, fg=fg, light=((1.0, -0.3), (255, 210, 150), (60, 64, 110), (110, 140, 230)))
 
-    def __init__(self, game):
-        self.game = game
-        self.sky = make_yacht_sky()
-        self.deck = make_deck()
+
+def set_locker(v):
+    s = pygame.Surface((SET_W, SET_H))
+    s.fill((126, 146, 138))
+    for y in range(0, 860, 34):
+        pygame.draw.line(s, (96, 114, 108), (0, y), (SET_W, y), 2)
+    for x in range(0, SET_W, 34):
+        pygame.draw.line(s, (96, 114, 108), (x, 0), (x, 860), 2)
+    _darken_top(s, (0, 0, SET_W, 860), 170, 1.0, (10, 16, 20))
+    for i in range(14):                                  # lockers
+        x = 120 + i * 100
+        if 800 < x < 1300:
+            continue
+        pygame.draw.rect(s, (70, 86, 104), (x, 300, 94, 520))
+        pygame.draw.rect(s, (54, 68, 84), (x, 300, 94, 520), 3)
+        for k in range(5):
+            pygame.draw.line(s, (40, 52, 66), (x + 20, 340 + k * 10), (x + 74, 340 + k * 10), 3)
+        pygame.draw.rect(s, (160, 170, 180), (x + 76, 540, 8, 30))
+    m = pygame.Rect(1840, 220, 380, 300)                 # the mirror and its bulbs
+    pygame.draw.rect(s, (40, 50, 56), m)
+    pygame.draw.line(s, (90, 110, 120), (m.x + 40, m.y + 260), (m.x + 300, m.y + 30), 8)
+    for k in range(8):
+        for (bx, by) in ((m.x + k * 48 + 10, m.y - 14), (m.x + k * 48 + 10, m.bottom + 14)):
+            pygame.draw.circle(s, (255, 240, 200), (bx, by), 10)
+            add_glow(s, (bx, by), 50, (255, 200, 130), 0.6)
+    add_glow(s, (2030, 380), 420, (255, 180, 110), 0.4, 1.5)
+    pygame.draw.rect(s, (110, 76, 50), (200, 816, 1500, 18))           # the bench, a towel
+    for x in (260, 900, 1600):
+        pygame.draw.rect(s, (70, 70, 76), (x, 834, 16, 26))
+    pygame.draw.rect(s, (240, 240, 236), (500, 802, 120, 16), border_radius=6)
+    vgrad(s, (0, 860, SET_W, 140), [(0, (90, 96, 100)), (1, (50, 54, 60))])
+    for x in range(0, SET_W, 60):
+        pygame.draw.line(s, (70, 76, 80), (x, 860), (x - 80, 1000), 1)
+    for x in (500, 1300):
+        pygame.draw.rect(s, (230, 250, 250), (x - 100, 0, 200, 8))
+        add_glow(s, (x, 6), 300, (180, 220, 220), 0.6, 1.6, 0.5)
+    return dict(bg=s, light=((1.0, -0.8), (236, 246, 240), (84, 96, 110), (255, 190, 140)))
+
+
+def set_mountains(v):
+    rnd = random.Random(23)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 700), [(0, (54, 66, 120)), (0.6, (180, 150, 170)), (1, (255, 200, 170))])
+    add_glow(s, (500, 600), 520, (255, 180, 120), 0.7, 1.5)
+    for k, (base, col, amp) in enumerate(((560, (130, 130, 170), 220), (650, (96, 98, 140), 180), (740, (70, 74, 110), 120))):
+        pts = [(0, SET_H)]
+        for x in range(0, SET_W + 80, 80):
+            pts.append((x, base - amp * (0.5 + 0.5 * math.sin(x * 0.0021 * (k + 1) + k * 1.7)) - rnd.randint(0, 40)))
+        pts.append((SET_W, SET_H))
+        pygame.draw.polygon(s, col, pts)
+        for p in pts[1:-1:3]:                            # snow on the tops
+            pygame.draw.polygon(s, _shade(col, 0.45), [(p[0] - 30, p[1] + 26), (p[0], p[1]), (p[0] + 30, p[1] + 26)])
+    vgrad(s, (0, 760, SET_W, 240), [(0, (220, 226, 240)), (1, (170, 180, 210))])
+    for _ in range(60):                                  # pines
+        x, base, h = rnd.randint(-40, SET_W + 40), rnd.randint(700, 790), rnd.randint(90, 200)
+        col = (30, 44, 52) if base > 740 else (50, 64, 80)
+        for k in range(4):
+            w, y = h * (0.42 - k * 0.08), base - k * h * 0.22
+            pygame.draw.polygon(s, col, [(x - w, y), (x, y - h * 0.42), (x + w, y)])
+        pygame.draw.polygon(s, (230, 236, 246), [(x - h * 0.12, base - h * 0.72), (x, base - h * 0.9), (x + h * 0.12, base - h * 0.72)])
+    pygame.draw.polygon(s, (60, 40, 34), [(1780, 760), (1780, 660), (1890, 600), (2000, 660), (2000, 760)])   # the cabin
+    pygame.draw.polygon(s, (230, 236, 246), [(1760, 664), (1890, 590), (2020, 664), (2000, 670), (1890, 608), (1780, 670)])
+    pygame.draw.rect(s, (255, 200, 120), (1830, 690, 40, 34))
+    add_glow(s, (1850, 706), 90, (255, 170, 90), 0.8)
+    return dict(bg=s, light=((-1.0, -0.4), (255, 214, 190), (110, 120, 170), (255, 210, 190)), snow=True)
+
+
+def set_hospital(v):
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 860), [(0, (22, 28, 40)), (1, (40, 48, 62))])
+    win = pygame.Rect(1500, 140, 460, 420)
+    vgrad(s, win, [(0, (30, 44, 80)), (1, (60, 80, 120))])
+    for k in range(14):                                  # blinds, half open
+        pygame.draw.rect(s, (90, 104, 130), (win.x, win.y + k * 30, win.w, 16))
+    pygame.draw.rect(s, (70, 80, 96), win, 10)
+    for k in range(6):                                   # the moon through them
+        y = win.y + 30 + k * 64
+        add_beam(s, [(win.x, y), (win.x, y + 18), (win.x - 900, y + 420), (win.x - 900, y + 380)], (110, 150, 220), 0.12, 6)
+    pygame.draw.rect(s, (24, 26, 30), (1180, 330, 200, 140), border_radius=8)    # the monitor, the drip
+    pygame.draw.rect(s, (6, 20, 14), (1192, 342, 176, 116))
+    pygame.draw.line(s, (60, 64, 70), (1280, 470), (1280, 860), 6)
+    pygame.draw.line(s, (150, 156, 166), (900, 160), (900, 860), 4)
+    pygame.draw.rect(s, (200, 220, 230), (880, 180, 40, 70), border_radius=8)
+    pygame.draw.rect(s, (130, 140, 150), (720, 806, 520, 16))          # the bed
+    pygame.draw.rect(s, (220, 226, 230), (720, 768, 500, 40), border_radius=10)
+    pygame.draw.rect(s, (110, 120, 130), (700, 690, 18, 170))
+    pygame.draw.rect(s, (110, 120, 130), (1230, 760, 18, 100))
+    pygame.draw.rect(s, (236, 240, 244), (730, 734, 120, 38), border_radius=16)
+    vgrad(s, (0, 860, SET_W, 140), [(0, (50, 58, 70)), (1, (30, 36, 46))])
+    pygame.draw.rect(s, (70, 76, 90), (1340, 816, 120, 12))                        # the chair
+    pygame.draw.line(s, (60, 64, 76), (1450, 816), (1466, 700), 10)
+    for x in (1346, 1452):
+        pygame.draw.line(s, (60, 64, 76), (x, 828), (x, 860), 8)
+    add_glow(s, (1280, 400), 220, (60, 200, 120), 0.4)
+    fg = pygame.Surface((SET_W, SET_H), pygame.SRCALPHA)
+    pygame.draw.polygon(fg, (196, 206, 214), chaikin([(860, 736), (1220, 728), (1230, 792), (850, 800)], 2))
+    for k in range(4):
+        pygame.draw.line(fg, (170, 180, 190), (900 + k * 80, 742), (930 + k * 80, 792), 3)
+    return dict(bg=s, fg=fg, light=((1.0, -0.4), (170, 200, 255), (56, 64, 96), (90, 230, 160)), monitor=(1192, 342, 176, 116))
+
+
+def set_tunnel(v):
+    rnd = random.Random(31)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, SET_H), [(0, (10, 10, 16)), (0.5, (24, 24, 34)), (1, (12, 12, 18))])
+    for x in range(0, SET_W, 300):                       # concrete panels
+        pygame.draw.rect(s, (30, 30, 42), (x, 120, 290, 700))
+        pygame.draw.line(s, (18, 18, 26), (x, 120), (x, 820), 4)
+    s.fill((16, 16, 22), (0, 0, SET_W, 120))
+    for x in range(150, SET_W, 300):
+        pygame.draw.rect(s, (200, 210, 230), (x - 40, 120, 80, 8))
+        add_glow(s, (x, 124), 120, (140, 150, 190), 0.5, 1.6, 0.5)
+    vgrad(s, (0, 820, SET_W, 180), [(0, (34, 34, 46)), (1, (14, 14, 20))])
+    add_glow(s, (SET_W, 560), 1100, (255, 250, 240), 1.0, 1.3)           # the arena, at the end of it
+    add_beam(s, [(SET_W, 200), (SET_W, 900), (900, 760), (900, 420)], (255, 250, 240), 0.25, 30)
+    return dict(bg=s, light=((1.0, -0.2), (255, 252, 246), (40, 40, 60), (255, 255, 255)))
+
+
+def set_arena(v):
+    rnd = random.Random(37)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 700), [(0, (4, 4, 10)), (1, (20, 18, 34))])
+    for y, h, c in ((330, 60, (26, 24, 40)), (420, 80, (32, 30, 48)), (530, 110, (40, 36, 58))):
+        crowd(s, -20, SET_W + 20, y + h, h * 1.6, c, rnd, 0.5, rim=_shade(c, 0.4), phones=0.1, arms=0.12)
+    for x in (300, 900, 1500, 2100):                     # the rig
+        pygame.draw.rect(s, (40, 40, 50), (x - 90, 30, 180, 30))
+        for k in range(4):
+            pygame.draw.circle(s, (255, 250, 230), (x - 60 + k * 40, 66), 10)
+        add_glow(s, (x, 70), 260, (255, 246, 220), 0.7, 1.8, 0.6)
+    pygame.draw.rect(s, (16, 16, 26), (950, 90, 500, 200))
+    pygame.draw.rect(s, (60, 60, 80), (950, 90, 500, 200), 6)
+    text_on(s, "WORLD LIGHTWEIGHT", 40, (1200, 160), (255, 214, 90), kind="title")
+    text_on(s, "CHAMPIONSHIP", 54, (1200, 222), (240, 240, 246), kind="title")
+    pygame.draw.polygon(s, (190, 196, 210), [(0, 760), (SET_W, 760), (SET_W, 900), (0, 900)])     # the canvas
+    add_glow(s, (1200, 820), 900, (255, 250, 240), 0.5, 1.6, 0.2)
+    text_on(s, "FIGHT NIGHT", 70, (1200, 830), (150, 156, 176), kind="title", alpha=160)
+    vgrad(s, (0, 900, SET_W, 100), [(0, (150, 30, 40)), (1, (60, 10, 20))])
+    for x in (140, 2260):
+        pygame.draw.rect(s, (60, 60, 70), (x - 14, 560, 28, 340))
+        pygame.draw.rect(s, (200, 40, 50), (x - 22, 560, 44, 140), border_radius=8)
+    for k, c in enumerate(((220, 50, 60), (240, 240, 246), (60, 100, 220))):
+        pygame.draw.line(s, _shade(c, -0.3), (140, 610 + k * 50), (2260, 610 + k * 50), 8)
+    fg = pygame.Surface((SET_W, SET_H), pygame.SRCALPHA)
+    for k, c in enumerate(((220, 50, 60), (240, 240, 246), (60, 100, 220))):    # the near ropes, in front of everyone
+        y = 640 + k * 70
+        pygame.draw.line(fg, c, (-20, y + 30), (SET_W + 20, y), 12)
+        pygame.draw.line(fg, _shade(c, 0.4), (-20, y + 26), (SET_W + 20, y - 4), 3)
+    return dict(bg=s, fg=fg, light=((0.0, -1.0), (255, 252, 240), (60, 60, 96), (200, 210, 255)), flashes=True)
+
+
+def set_rooftop(v):
+    rnd = random.Random(41)
+    s = pygame.Surface((SET_W, SET_H))
+    vgrad(s, (0, 0, SET_W, 720), [(0, (40, 34, 90)), (0.45, (170, 90, 120)), (0.8, (255, 150, 100)), (1, (255, 200, 140))])
+    add_glow(s, (1700, 700), 420, (255, 200, 140), 0.9, 1.4)
+    _towers(s, rnd, 720, (70, 50, 90), -20, SET_W, 240, 520, 0.25, 140, 240, warm=(255, 200, 130))
+    _towers(s, rnd, 760, (44, 32, 60), -60, SET_W, 120, 280, 0.3, 200, 320, warm=(255, 200, 130))
+    pygame.draw.rect(s, (40, 28, 40), (380, 420, 170, 200), border_radius=12)     # the water tower, the antenna
+    pygame.draw.polygon(s, (40, 28, 40), [(370, 424), (465, 360), (560, 424)])
+    for x in (400, 530):
+        pygame.draw.line(s, (40, 28, 40), (x, 620), (x - 10, 780), 6)
+    pygame.draw.line(s, (40, 28, 40), (2080, 300), (2080, 780), 5)
+    for k in range(4):
+        pygame.draw.line(s, (40, 28, 40), (2050 - k * 6, 340 + k * 40), (2110 + k * 6, 340 + k * 40), 3)
+    vgrad(s, (0, 780, SET_W, 220), [(0, (60, 44, 56)), (1, (34, 26, 36))])
+    bricks(s, (0, 700, SET_W, 80), (110, 66, 60), (70, 44, 44), 40, 16, rnd)      # the ledge
+    pygame.draw.rect(s, (140, 110, 100), (0, 692, SET_W, 12))
+    return dict(bg=s, light=((1.0, -0.25), (255, 190, 140), (90, 70, 120), (255, 150, 170)))
+
+
+CINE_SETS = dict(flats=set_flats, garage=set_garage, gym_ext=set_gym_ext, gym=set_gym, street=set_street, press=set_press,
+            office=set_office, locker=set_locker, mountains=set_mountains, hospital=set_hospital, tunnel=set_tunnel,
+            arena=set_arena, rooftop=set_rooftop)
+_SET_CACHE = {}
+
+
+def trim_sets(keep):
+    """let go of the sets this film doesn't use (they're big)"""
+    for k in [k for k in _SET_CACHE if k[0] not in keep]:
+        del _SET_CACHE[k]
+
+
+def get_set(name, variant=None):
+    k = (name, variant)
+    if k not in _SET_CACHE:
+        _SET_CACHE[k] = CINE_SETS[name](variant)
+    return _SET_CACHE[k]
+
+
+# ------------------------------------------------------------ the camera
+CINE_BAR = 46                          # the letterbox: black bars top and bottom, the words live in the bottom one
+CAMS = {"wide": (1.3, 172), "full": (2.0, 102), "med": (2.6, 56), "close": (3.5, 14)}   # px per unit, where y=-100 sits
+CINE_PORTRAIT_LIGHT = ((0.8, -0.6), (255, 244, 230), (110, 110, 140), (170, 190, 230))
+CINE_PORTRAIT_H = 160                       # the talking head in the corner of the words: this tall, cropped to head and shoulders
+PAN_T = 6.0                            # a camera move lasts at most this long
+_FIGS = {}
+_FIG_LOCK = threading.Lock()
+
+
+def fig_key(who, fit, pose, h, light, face, look, ybot):
+    return (who, fit, pose, int(h), light, face, tuple(sorted(look.items())) if look else None, int(ybot))
+
+
+def get_figure(who, fit, pose, h, light, face, look=None, ybot=4):
+    """A lit person, cached. light = (dir, key, amb, rim) in screen space; face 1 = right, -1 = left."""
+    k = fig_key(who, fit, pose, h, light, face, look, ybot)
+    with _FIG_LOCK:
+        f = _FIGS.get(k)
+    if f is None:
+        d, key, amb, rim = light
+        if pose == "down":                      # flat on his back: the knocked-back drawing, laid down
+            img, feet = draw_person(who, fit, "stand", h, (d[1], -d[0] * face), key, amb, rim, look=look)
+            img = pygame.transform.rotate(img, 90)             # head to the left, flat on the floor
+            r = img.get_bounding_rect()
+            fig = Figure(img, None, (0, 0), {}, (r.centerx, r.bottom - 1))
+        else:
+            fig = draw_person(who, fit, pose, h, (d[0] * face, d[1]), key, amb, rim, look=look, ybot=ybot, parts=True)
+        if face < 0:
+            fig = fig.flipped()
+        with _FIG_LOCK:
+            _FIGS[k] = fig
+        f = fig
+    return f
+
+
+def forget_figures(who=None):
+    with _FIG_LOCK:
+        for k in [k for k in _FIGS if who is None or k[0] == who]:
+            del _FIGS[k]
+
+
+class CineWorker:
+    """Paints the next shots while this one plays, so a cut never waits."""
+    def __init__(self):
+        self.q = []
+        self.cv = threading.Condition()
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def add(self, job, front=False):
+        with self.cv:
+            if front:
+                self.q.insert(0, job)
+            else:
+                self.q.append(job)
+            self.cv.notify()
+
+    def clear(self):
+        with self.cv:
+            self.q = []
+
+    def run(self):
+        while True:
+            with self.cv:
+                while not self.q:
+                    self.cv.wait()
+                job = self.q.pop(0)
+            try:
+                job()
+            except Exception as e:          # a broken shot must never take the game down with it
+                print("cinema:", e)
+
+
+_WORKER = None
+
+
+def cine_worker():
+    global _WORKER
+    if _WORKER is None:
+        _WORKER = CineWorker()
+    return _WORKER
+
+
+def S(place, *cast, **kw):
+    """A shot: where, who (A(...)), and how it's framed. cam wide/full/med/close; x the camera's centre;
+    pan how far it drifts (units/s); dur how long it holds with nobody talking; fx effects; sfx [(t, sound)]."""
+    d = dict(place=place, cast=list(cast))
+    d.update(kw)
+    return ("shot", d)
+
+
+def A(who, fit, pose, x, face=1, **kw):
+    """Somebody in a shot. pose may be a list (a walk / run cycle, at fps); dx walks him; depth < 1 puts him
+    further back; y lifts him (sitting on a step)."""
+    d = dict(who=who, fit=fit, pose=pose, x=x, face=face)
+    d.update(kw)
+    return d
+
+
+DEFAULT_FIT = dict(you="hoodie", doc="cardigan", vince="grey_suit", cruz="white_suit", reyes="black_suit", cutman="sweats",
+                   thug="tank")
+RUN_CYCLE = ["run%d" % _i for _i in range(CYCLE_N)]
+WALK_CYCLE = ["walk%d" % _i for _i in range(CYCLE_N)]
+
+
+class Shot:
+    def __init__(self, spec, film):
+        self.spec = spec
+        self.film = film
+        place = spec["place"]
+        self.place, _, self.var = place.partition(":")
+        self.var = self.var or None
+        cam = spec.get("cam", "wide")
+        self.z, self.head_y = CAMS[cam] if isinstance(cam, str) else cam
+        cast = spec["cast"]
+        self.cx = spec.get("x", sum(a["x"] for a in cast) / len(cast) if cast else 0.0)
+        self.pan = spec.get("pan", 0.0)
+        self.ready = False
+        self.queued = False
         self.t = 0.0
-        self.gulls = [[random.uniform(0, VW), random.uniform(20, 56), random.uniform(7, 16), random.uniform(0, 6.3)]
-                      for _ in range(5)]
-        self.glints = []
+        self.figs = []
 
-    def reset(self):
+    # world -> screen
+    def y0(self):
+        return self.head_y + (100 + self.spec.get("lift", 0)) * self.z
+
+    def cam_x(self, t):
+        x = self.cx + self.pan * min(t, PAN_T)
+        lim = 1200.0 / SET_U - (CW / 2.0) / self.z           # never look past the edge of the painted set
+        return max(-lim, min(lim, x)) if lim > 0 else 0.0
+
+    def prepare(self):
+        if self.ready:
+            return
+        st = get_set(self.place, self.var)
+        self.set = st
+        self.light = self.spec.get("light", st["light"])
+        z, y0 = self.z, self.y0()
+        k = z / SET_U
+        self.cx = self.cam_x(0.0)
+        margin = int(abs(self.pan) * PAN_T * z) + 16
+        # the part of the set the camera sees, scaled to the screen, blurred the closer we are (depth of field)
+        ox = -(1200 * k + self.cx * z - CW / 2)
+        oy = y0 - SET_FLOOR_Y * k
+        sx0, sy0 = (-margin - ox) / k, (-oy) / k
+        sw, sh = (CW + margin * 2) / k, CH / k
+        bg = pygame.Surface((CW + margin * 2, CH))
+        bg.fill((0, 0, 0))
+        src = pygame.Rect(int(sx0), int(sy0), int(sw) + 1, int(sh) + 1)
+        clip = src.clip(st["bg"].get_rect())
+        if clip.w > 0 and clip.h > 0:
+            part = pygame.transform.smoothscale(st["bg"].subsurface(clip), (max(1, int(clip.w * k)), max(1, int(clip.h * k))))
+            pass                                              # (pixel art: no blur)
+            bg.blit(part, (int((clip.x - sx0) * k), int((clip.y - sy0) * k)))
+        if self.spec.get("dark"):
+            bg.fill((self.spec["dark"],) * 3, special_flags=pygame.BLEND_RGB_MULT)
+        self.bg, self.bg_margin = bg, margin
+        self.fg = None
+        if st.get("fg") is not None and not self.spec.get("no_fg"):
+            fgs = pygame.Surface((CW + margin * 2, CH), pygame.SRCALPHA)
+            part = st["fg"].subsurface(clip)
+            part = pygame.transform.smoothscale(part, (max(1, int(clip.w * k)), max(1, int(clip.h * k))))
+            pass
+            fgs.blit(part, (int((clip.x - sx0) * k), int((clip.y - sy0) * k)))
+            self.fg = fgs
+        self.k, self.ox, self.oy = k, ox, oy
+        # the people
+        ybot = (CH - CINE_BAR - self.head_y) / z - 100 - self.spec.get("lift", 0)   # the lowest row the camera sees
+        self.figs = []
+        self.portraits = {}
+        for a in self.spec["cast"]:
+            poses = a["pose"] if isinstance(a["pose"], list) else [a["pose"]]
+            depth = a.get("depth", 1.0)
+            h = z * 100 * depth
+            yb = 4 if depth < 1 else min(4, int(ybot - a.get("y", 0.0) + 6))
+            who = self.film.who_is(a["who"])
+            fit = a.get("fit") or DEFAULT_FIT.get(who, "hoodie")
+            look = self.film.look_for(who, fit, a.get("over"))
+            figs = []
+            for p in poses:
+                figs.append(get_figure(who, fit, p, h, self.light, a.get("face", 1), look, yb))
+                _yield()
+            still = None
+            if "stop" in a:                     # where he stops walking, he stands
+                still = get_figure(who, fit, a.get("then", "stand"), h, self.light, a.get("face", 1), look, yb)
+            self.figs.append((a, figs, who, still))
+            if who not in self.portraits:       # his talking head, for the words
+                self.portraits[who] = get_figure(who, fit, "stand", CINE_PORTRAIT_H, CINE_PORTRAIT_LIGHT, 1, look, -40)
+        self.ready = True
+
+    def actor_x(self, a, t):
+        """where he is: walking at dx until he reaches his mark (stop), then standing there -> (x, stopped)"""
+        x = a["x"] + a.get("dx", 0.0) * t
+        if "stop" in a:
+            if (a.get("dx", 0) > 0 and x >= a["stop"]) or (a.get("dx", 0) < 0 and x <= a["stop"]):
+                return a["stop"], True
+        return x, False
+
+    def actor_screen(self, a, t):
+        z, y0 = self.z, self.y0()
+        depth = a.get("depth", 1.0)
+        x, _ = self.actor_x(a, t)
+        sx = CW / 2 + (x - self.cam_x(t)) * z
+        sy = y0 + a.get("y", 0.0) * z - (1 - depth) * z * a.get("lift", 40)
+        return sx, sy
+
+    def draw(self, c, t, speaker=None, mouth=False):
+        par = (self.cam_x(t) - self.cam_x(0.0)) * self.z   # (the floor moves with the camera: nobody slides on it)
+        c.blit(self.bg, (int(-self.bg_margin - par), 0))
+        self.film.fx_back(c, self, t)
+        order = sorted(self.figs, key=lambda af: af[0].get("depth", 1.0))
+        for a, figs, who, still in order:
+            x, stopped = self.actor_x(a, t)
+            fig = figs[0]
+            if stopped and still is not None:
+                fig = still
+            elif len(figs) > 1:
+                kind = "run" if a["pose"] is RUN_CYCLE else "walk"
+                i = int(abs(x - a["x"]) * CYCLE_PER_UNIT[kind]) % len(figs)   # one drawing per bit of ground covered
+                fig = figs[i]
+            sx, sy = self.actor_screen(a, t)
+            blink = (t + a["x"] * 0.37) % 4.1 < 0.13
+            fig.draw(c, int(sx), int(sy), mouth=(mouth and who == speaker), blink=blink)
+        if self.fg:
+            c.blit(self.fg, (int(-self.bg_margin - par * 1.25), 0))
+
+    def set_to_screen(self, p, t):
+        par = (self.cam_x(t) - self.cam_x(0.0)) * self.z
+        return (p[0] * self.k + self.ox - par, p[1] * self.k + self.oy)
+
+
+# ------------------------------------------------------------ the film: shots, words, choices
+class Film:
+    """One stretch of story. Entries:
+        S(...)                    cut to this shot
+        (who, text)               somebody says something (over the shot; the mouth moves)
+        ("hold", secs)            let the shot play
+        ("cap", text)             a line of narration
+        ("place", NAME, WHEN)     the location card
+        ("title",) / ("headline", head, sub) / ("vs", left, right)    the full-screen cards
+        ("choice", key, prompt, [(label, value, note)...]) / ("?", cond, [...]) / ("set"/"unset"/"do", x)
+    Words move on by themselves at reading pace; ENTER hurries them; S skips to the next decision."""
+    CPS = 55
+
+    def __init__(self, host, lines):
+        self.host = host                      # the game: cond(), fmt(), flags, choices, snd(), look_for()
+        self.lines = [l for l in lines if l]
+        self.i = 0
+        self.t = 0.0                          # time on this line
+        self.st = 0.0                         # time in this shot
+        self.shot = None
+        self.card = None
+        self.card_t = 0.0
+        self.pick = 0
+        self.shake = 0.0
+        self.flash = 0.0
+        self.age = 0.0
+        self.fx_state = {}
+        self.ended = False
+        self.end_t = 0.0
+        self.grain = None
+        forget_figures()
+        cine_worker().clear()
+        # paint everything this film will need, in order, on the worker
+        self.shots = []
+        late = False
+        places = set()
+        for e in self.lines:
+            for x in self._walk(e):
+                if x[0] in ("set", "unset", "do"):
+                    late = True                   # who's in the corner may change: paint what follows when we get there
+                elif x[0] == "shot":
+                    sh = Shot(x[1], self)
+                    self.shots.append(sh)
+                    places.add(x[1]["place"].partition(":")[0])
+                    get_set(*(x[1]["place"].partition(":")[::2]))   # (sets have words on them: painted here, not on the worker)
+                    if not late:
+                        sh.queued = True
+                        cine_worker().add(sh.prepare)
+                elif x[0] == "title":
+                    get_set("flats")
+                    places.add("flats")
+        trim_sets(places)
+        for e in self.lines:
+            for x in self._walk(e):
+                if x[0] == "vs":
+                    for side, spec in ((0, x[1]), (1, x[2])):
+                        cine_worker().add(lambda side=side, spec=spec: vs_figure(self, side, spec[0], spec[1], spec[4]))
+                elif x[0] == "headline":
+                    cine_worker().add(lambda: headline_figure(self))
+        self.settle()
+        self.ended = self.i >= len(self.lines)
+
+    def _walk(self, e):
+        yield e
+        if e[0] == "?":
+            for x in e[2]:
+                for y in self._walk(x):
+                    yield y
+
+    def _specs(self, e):
+        if e[0] == "shot":
+            yield e[1]
+        elif e[0] == "?":
+            for x in e[2]:
+                for s in self._specs(x):
+                    yield s
+        elif e[0] == "vs":
+            pass
+
+    def look_for(self, who, fit=None, over=None):
+        """his colours (the player's are his kit's), and any change to the outfit, as one dict for the cache key"""
+        look = dict(self.host.look_for(who)) if hasattr(self.host, "look_for") and self.host.look_for(who) else {}
+        if over:
+            for k, v in over.items():
+                look["fit:" + k] = v
+        return look or None
+
+    def who_is(self, who):
+        return self.host.who_is(who) if hasattr(self.host, "who_is") else who
+
+    # -- the script
+    def settle(self):
+        h = self.host
+        while self.i < len(self.lines):
+            e = self.lines[self.i]
+            kind = e[0]
+            if kind == "?":
+                self.lines[self.i:self.i + 1] = list(e[2]) if h.cond(e[1]) else []
+            elif kind in ("set", "unset", "do"):
+                if kind == "set":
+                    h.flags.add(e[1])
+                elif kind == "unset":
+                    h.flags.discard(e[1])
+                else:
+                    getattr(h, "story_" + e[1])()
+                del self.lines[self.i]
+                for sh in self.shots:
+                    if not sh.queued:
+                        sh.queued = True
+                        cine_worker().add(sh.prepare)
+            elif kind == "place":
+                self.card, self.card_t = (e[1], e[2] if len(e) > 2 else ""), 0.0
+                self.card_place = None
+                del self.lines[self.i]
+            elif kind == "shot":
+                place = e[1]["place"].partition(":")[0]
+                if self.card and getattr(self, "card_place", None) is None:
+                    self.card_place = place
+                elif self.card and place != self.card_place:
+                    self.card = None                # the card names where we were, not where we've cut to
+                self.shot = self.find_shot(e[1])
+                if not self.shot.queued:
+                    self.shot.queued = True
+                    cine_worker().add(self.shot.prepare, front=True)
+                self.st = 0.0
+                self.fx_state = {}
+                self.flash = max(self.flash, 0.0)
+                for t, name in e[1].get("sfx", ()):
+                    if t <= 0:
+                        h.snd(name)
+                del self.lines[self.i]
+            else:
+                break
+
+    def find_shot(self, spec):
+        for sh in self.shots:
+            if sh.spec is spec:
+                return sh
+        sh = Shot(spec, self)
+        self.shots.append(sh)
+        return sh
+
+    def entry(self):
+        return self.lines[self.i] if self.i < len(self.lines) else None
+
+    def done(self):
+        return self.ended
+
+    def choosing(self):
+        e = self.entry()
+        return e is not None and e[0] == "choice"
+
+    def options(self):
+        return self.entry()[3] if self.choosing() else []
+
+    def move(self, d):
+        if self.choosing():
+            self.pick = (self.pick + d) % len(self.options())
+
+    def speaker(self):
+        e = self.entry()
+        if e and e[0] not in ("hold", "cap", "choice", "title", "headline", "vs", "end"):
+            return self.host.who_is(e[0]) if hasattr(self.host, "who_is") else e[0]
+        return None
+
+    def text(self):
+        e = self.entry()
+        if not e:
+            return ""
+        if e[0] == "choice":
+            return self.host.fmt(e[2])
+        if e[0] in ("hold", "title", "headline", "vs", "end"):
+            return ""
+        return self.host.fmt(e[1])
+
+    def shown(self):
+        return min(len(self.text()), int(self.t * self.CPS))
+
+    def typed(self):
+        return self.shown() >= len(self.text())
+
+    def line_time(self):
+        """how long a line stays up once it's all there"""
+        e = self.entry()
+        if not e:
+            return 0
+        if e[0] == "hold":
+            return e[1]
+        if e[0] in ("title",):
+            return 4.2
+        if e[0] in ("headline",):
+            return 3.6
+        if e[0] in ("vs",):
+            return 3.4
+        if e[0] == "end":
+            return 1e9
+        words = len(self.text().split())
+        return 0.9 + words * 0.22
+
+    def ready(self):
+        return self.shot is None or self.shot.ready
+
+    def next(self):
+        e = self.entry()
+        if e and e[0] == "choice":
+            label, value = e[3][self.pick][0], e[3][self.pick][1]
+            self.host.choices[e[1]] = value
+            self.host.flags.add("%s=%s" % (e[1], value))
+            self.host.snd("bell")
+            self.pick = 0
+        self.i += 1
         self.t = 0.0
-        self.glints = []
+        self.settle()
+        if self.i >= len(self.lines):
+            self.ended = True
+
+    def advance(self):
+        """ENTER"""
+        if self.ended or not self.ready():
+            return
+        e = self.entry()
+        if e is None:
+            self.ended = True
+            return
+        if e[0] in ("title", "headline", "vs", "end") and self.t < 0.8:
+            return
+        if not self.typed():
+            self.t = len(self.text()) / float(self.CPS)
+            return
+        if e[0] == "choice" and self.t < len(self.text()) / float(self.CPS) + 0.25:
+            return
+        self.next()
+
+    def skip_all(self):
+        """S: on to the next decision, or the end."""
+        while not self.ended:
+            e = self.entry()
+            if self.choosing() or (e and e[0] == "end"):
+                self.t = 99.0
+                return
+            self.next()
 
     def update(self, dt):
+        if self.ended:
+            return
+        self.age += dt
+        self.card_t += dt
+        self.shake = max(0.0, self.shake - dt * 3.0)
+        self.flash = max(0.0, self.flash - dt * 2.6)
+        if not self.ready():
+            return
+        st0 = self.st
+        self.st += dt
+        if self.shot:
+            for tt, name in self.shot.spec.get("sfx", ()):
+                if st0 < tt <= self.st:
+                    self.host.snd(name)
+            for tt, kind in self.shot.spec.get("hits", ()):
+                if st0 < tt <= self.st:
+                    self.shake = 1.0 if kind == "big" else 0.5
+                    self.flash = 0.9 if kind == "big" else 0.35
+        e = self.entry()
+        if e is None:
+            self.ended = True
+            return
+        n0 = self.shown()
         self.t += dt
-        for g in self.gulls:
-            g[0] += g[2] * dt
-            if g[0] > VW + 10:
-                g[0] = -10
-                g[1] = random.uniform(20, 56)
-            g[3] += dt * 5
-        if random.random() < dt * 22:
-            self.glints.append([random.uniform(0, VW), random.uniform(SEA_Y + 2, DECK_Y - 2), 0.0,
-                                random.uniform(0.4, 0.9)])
-        for s in self.glints:
-            s[2] += dt
-        self.glints = [s for s in self.glints if s[2] < s[3]]
+        n1 = self.shown()
+        if e[0] not in ("hold", "choice", "title", "headline", "vs", "end") and n1 // 3 > n0 // 3 and n1 < len(self.text()):
+            self.host.snd("blip")
+        if e[0] == "choice":
+            return
+        if self.typed() and self.t - len(self.text()) / float(self.CPS) > self.line_time():
+            self.next()
 
+    # -- effects that live in the shot
+    def fx_back(self, c, shot, t):
+        st = shot.set
+        if st.get("flashes") or "flashes" in shot.spec.get("fx", ()):
+            rnd = random.Random(int(t * 9) + 13)
+            if rnd.random() < 0.6:
+                p = (rnd.randint(0, CW), rnd.randint(int(CH * 0.55), CH - CINE_BAR))
+                r = rnd.randint(9, 20) * (1.0 if shot.z < 3 else 0.6)
+                add_glow(c, p, r, (255, 255, 255), 1.0, 2.4)
+                pygame.draw.rect(c, (255, 255, 255), (p[0] - 1, p[1] - 1, 3, 3))
+        mon = st.get("monitor")
+        if mon:
+            x0, y0 = shot.set_to_screen((mon[0], mon[1]), t)
+            x1, y1 = shot.set_to_screen((mon[0] + mon[2], mon[1] + mon[3]), t)
+            w, h = x1 - x0, y1 - y0
+            pts = []
+            for i in range(31):
+                u = i / 30.0
+                ph = (u + t * 0.6) % 1.0
+                v = 0.0
+                if 0.42 < ph < 0.46:
+                    v = -0.8
+                elif 0.46 < ph < 0.5:
+                    v = 0.5
+                elif 0.5 < ph < 0.53:
+                    v = -0.2
+                pts.append((int(x0 + u * w), int(y0 + h * 0.55 + v * h * 0.35)))
+            pygame.draw.lines(c, (90, 255, 150), False, pts, max(1, int(shot.k * 1.5)))
+
+    def fx_front(self, c, shot, t):
+        st = shot.set
+        fx = shot.spec.get("fx", ())
+        if st.get("rain") or "rain" in fx:
+            rnd = random.Random(5)
+            for i in range(110):
+                sp = rnd.uniform(450, 750)
+                x = (rnd.uniform(0, CW + 100) - t * sp * 0.25) % (CW + 100) - 50
+                y = (rnd.uniform(0, CH) + t * sp) % CH
+                l = sp * 0.025
+                col = (100, 110, 150) if sp < 600 else (150, 160, 205)
+                pygame.draw.line(c, col, (int(x), int(y)), (int(x - l * 0.25), int(y + l)), 1)
+        if (st.get("snow") and "nosnow" not in fx) or "snow" in fx:
+            rnd = random.Random(8)
+            for i in range(90):
+                sp = rnd.uniform(20, 60)
+                x = (rnd.uniform(0, CW) + math.sin(t * 0.8 + i) * 10) % CW
+                y = (rnd.uniform(0, CH) + t * sp) % CH
+                n = 1 if sp < 40 else 2
+                c.fill((236, 240, 250), (int(x), int(y), n, n))
+        if st.get("dust") and "nodust" not in fx:
+            rnd = random.Random(4)
+            for i in range(40):
+                x = (rnd.uniform(0, CW) + t * rnd.uniform(-4, 4)) % CW
+                y = (rnd.uniform(0, CH) + math.sin(t * 0.5 + i) * 7 - t * 1.5) % CH
+                c.fill((255, 226, 180), (int(x), int(y), 1, 1))
+        if "confetti" in fx:
+            rnd = random.Random(2)
+            cols = ((255, 90, 110), (255, 214, 90), (90, 200, 255), (130, 240, 140), (255, 255, 255))
+            for i in range(120):
+                sp = rnd.uniform(45, 110)
+                x = (rnd.uniform(0, CW) + math.sin(t * 2 + i) * 15) % CW
+                y = (rnd.uniform(-CH, CH) + t * sp) % (CH + 20) - 10
+                w = 1 + int(2 * abs(math.sin(t * 5 + i)))
+                c.fill(cols[i % len(cols)], (int(x), int(y), w, 3))
+
+    # -- drawing
     def draw(self, c):
+        c.fill((0, 0, 0))
+        if not self.ready():
+            return
+        e = self.entry()
+        kind = e[0] if e else None
+        if kind == "title":
+            self.draw_title(c)
+        elif kind == "headline":
+            self.draw_headline(c, e)
+        elif kind == "vs":
+            self.draw_vs(c, e)
+        elif kind == "end":
+            self.draw_end(c, e)
+        elif self.shot:
+            sx = sy = 0
+            if self.shake > 0:
+                sx = int(random.uniform(-1, 1) * 9 * self.shake)
+                sy = int(random.uniform(-1, 1) * 6 * self.shake)
+            frame = c if not (sx or sy) else pygame.Surface((CW, CH))
+            spk = self.speaker()
+            talking = spk is not None and not self.typed() and int(self.t * 11) % 2 == 0
+            self.shot.draw(frame, self.st, spk, talking)
+            self.fx_front(frame, self.shot, self.st)
+            if frame is not c:
+                c.blit(frame, (sx, sy))
+        if self.flash > 0:
+            fl = pygame.Surface((CW, CH))
+            v = int(255 * min(1.0, self.flash))
+            fl.fill((v, v, v))
+            c.blit(fl, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        self.post(c)
+        self.draw_words(c)
+        if self.age < 0.5:                                  # in from black
+            k = 1 - self.age / 0.5
+            sh = pygame.Surface((CW, CH))
+            sh.set_alpha(int(255 * k))
+            c.blit(sh, (0, 0))
+
+    def post(self, c):
+        """the look: a vignette and the bars"""
+        global _VIGNETTE
+        if _VIGNETTE is None or _VIGNETTE.get_size() != (CW, CH):
+            v = pygame.Surface((160, 90), pygame.SRCALPHA)
+            for y in range(90):
+                for x in range(160):
+                    d = math.hypot((x - 80) / 80.0, (y - 45) / 45.0)
+                    v.set_at((x, y), (0, 0, 0, int(min(255, max(0.0, d - 0.6) * 260))))
+            _VIGNETTE = pygame.transform.smoothscale(v, (CW, CH))
+        c.blit(_VIGNETTE, (0, 0))
+        c.fill((0, 0, 0), (0, 0, CW, CINE_BAR))
+        c.fill((0, 0, 0), (0, CH - CINE_BAR, CW, CINE_BAR))
+
+    def put(self, font, s, col, xy, alpha=255, right=False, center=False):
+        img = font.render(s, False, col)
+        if alpha < 255:
+            img.set_alpha(alpha)
+        x, y = xy
+        if right:
+            x -= img.get_width()
+        elif center:
+            x -= img.get_width() // 2
+        c = self._canvas
+        c.blit(img, (x, y))
+        return img.get_width()
+
+    def draw_words(self, c):
+        self._canvas = c
+        e = self.entry()
+        h = self.host
+        if self.card and self.card_t < 4.5:          # where and when: top left, in the bar
+            a = int(255 * max(0.0, min(1.0, self.card_t / 0.5, (4.5 - self.card_t) / 0.6)))
+            c.fill((200, 170, 100), (12, 13, 2, 16))
+            w = self.put(pfont(22), self.card[0], (240, 236, 226), (20, 14), a)
+            self.put(pfont(17), self.card[1], (200, 170, 100), (28 + w, 18), a)
+        self.put(pfont(15), "S  SKIP", (100, 100, 112), (CW - 14, 17), right=True)
+        if not e or not self.ready():
+            return
+        kind = e[0]
+        if kind in ("hold", "title", "headline", "vs", "end"):
+            return
+        if kind == "choice":
+            self.draw_choice(c, e)
+            return
+        top = CH - CINE_BAR
+        if kind == "cap":
+            f = pfont(21)
+            lines = self.wrap(self.text(), f, CW - 80)
+            n = self.shown()
+            for k2, line in enumerate(lines[:2]):
+                vis = line[:max(0, n)]
+                n -= len(line) + 1
+                x = CW // 2 - f.size(line)[0] // 2
+                self.put(f, vis, (226, 222, 210), (x, top + (14 if len(lines) == 1 else 6) + k2 * 15))
+            return
+        who = self.speaker()
+        name, col = h.speaker_info(who) if hasattr(h, "speaker_info") else (who.upper(), (255, 255, 255))
+        self.draw_portrait(c, who, col)
+        f = pfont(20)
+        lines = self.wrap(self.text(), f, CW - 110)
+        y = top + (4 if len(lines) > 1 else 8)
+        self.put(pfont(16), name, col, (30, y))
+        n = self.shown()
+        for k2, line in enumerate(lines[:2]):
+            vis = line[:max(0, n)]
+            n -= len(line) + 1
+            self.put(f, vis, (240, 240, 244), (30, y + 11 + k2 * 14))
+        if self.typed() and int(self.age * 2.5) % 2 == 0:
+            self.put(pfont(15), "ENTER", (220, 190, 110), (CW - 14, CH - 14), right=True)
+
+    def wrap(self, text, font, width):
+        out, line = [], ""
+        for w in text.split():
+            t = (line + " " + w).strip()
+            if font.size(t)[0] > width and line:
+                out.append(line)
+                line = w
+            else:
+                line = t
+        if line:
+            out.append(line)
+        return out
+
+    def draw_portrait(self, c, who, col):
+        """the speaker's head and shoulders in a box above the words, mouth going while the line types out"""
+        sh = self.shot
+        fig = sh.portraits.get(who) if sh is not None and getattr(sh, "portraits", None) else None
+        if fig is None:
+            return
+        box = pygame.Rect(10, CH - CINE_BAR - 62, 66, 58)
+        c.fill(CINE_OUTLINE, box.inflate(4, 4))
+        c.fill(_shade(col, -0.62), box)
+        c.fill(_shade(col, -0.45), (box.x, box.y, box.w, box.h // 2))
+        talking = not self.typed() and int(self.t * 11) % 2 == 0
+        clip = c.get_clip()
+        c.set_clip(box)
+        fig.draw(c, box.x + 30, box.y + 4 + int(CINE_PORTRAIT_H * 0.92), mouth=talking, blink=(self.age % 3.7) < 0.12)
+        c.set_clip(clip)
+        pygame.draw.rect(c, _shade(col, 0.1), box, 1)
+
+    def draw_choice(self, c, e):
+        self._canvas = c
+        opts = e[3]
+        top = CH - CINE_BAR
+        w0 = self.put(pfont(16), "YOUR CALL", (220, 190, 110), (30, top + 4))
+        self.put(pfont(18), self.text()[:self.shown()], (226, 226, 232), (40 + w0, top + 3))
+        self.put(pfont(14), "LEFT / RIGHT  -  ENTER", (96, 96, 108), (CW - 14, top + 4), right=True)
+        if not self.typed():
+            return
+        w = (CW - 60) // len(opts)
+        for k, (label, value, note) in enumerate(opts):
+            x = 30 + k * w
+            on = k == self.pick
+            col = (255, 220, 120) if on else (140, 140, 150)
+            self.put(pfont(21), label, col, (x + 10, top + 17))
+            self.put(pfont(15), note, (190, 186, 176) if on else (96, 96, 106), (x + 10, top + 32))
+            if on:
+                pygame.draw.polygon(c, col, [(x, top + 18), (x + 5, top + 22), (x, top + 26)])
+
+    def cached(self, key, make):
+        if key not in self.fx_state:
+            self.fx_state[key] = make()
+        return self.fx_state[key]
+
+    def draw_end(self, c, e):
+        self._canvas = c
         t = self.t
-        c.blit(self.sky, (0, 0))
-        # --- the sea: bands of moving water, brightest under the sun
-        for y in range(SEA_Y, DECK_Y):
-            u = (y - SEA_Y) / float(DECK_Y - SEA_Y)
-            base = _mix((52, 58, 120), (28, 32, 78), u)
-            c.fill(base, (0, y, VW, 1))
-        for y in range(SEA_Y, DECK_Y, 2):
-            u = (y - SEA_Y) / float(DECK_Y - SEA_Y)
-            amp = 3 + 16 * u
-            ph = t * (0.7 + u * 1.5) + y * 0.7
-            x = int(VW // 2 + 54 + math.sin(ph) * amp)
-            w = int(10 + 44 * u)
-            col = _mix((255, 196, 140), (226, 128, 110), u)
-            c.fill(col, (x - w // 2, y, w, 1))
-            c.fill(_mix(col, (255, 255, 255), 0.4), (x - w // 6, y, max(1, w // 3), 1))
-        for x, y, el, life in self.glints:
-            k = 1 - el / life
-            c.fill((255, 240, 210) if k > 0.5 else (210, 200, 230), (int(x), int(y), 2, 1))
-        for gx, gy, _, ph in self.gulls:                          # distant birds
-            flap = math.sin(ph) * 2
-            x, y = int(gx), int(gy)
-            pygame.draw.line(c, (40, 36, 60), (x - 3, y + flap), (x, y))
-            pygame.draw.line(c, (40, 36, 60), (x, y), (x + 3, y + flap))
-        c.blit(self.deck, (0, DECK_Y))
-        self.draw_rail(c)
-        self.draw_furniture(c)
+        if self.shot and self.shot.ready:
+            self.shot.draw(c, self.st)
+            c.fill((70, 70, 80), special_flags=pygame.BLEND_RGB_MULT)
+        a = int(255 * min(1.0, t / 0.8))
+        col = (255, 214, 90) if "CHAMPION" in e[1] else (255, 130, 120)
+        self.put(pfont(40), self.host.fmt(e[1]), col, (CW // 2, CH // 2 - 34), a, center=True)
+        self.put(pfont(22), self.host.fmt(e[2]), (236, 236, 240), (CW // 2, CH // 2 + 2), a, center=True)
+        if t > 1.0 and int(self.age * 2.5) % 2 == 0:
+            self.put(pfont(18), "ENTER  -  BACK TO THE GYM", (230, 200, 120), (CW // 2, CH // 2 + 30), center=True)
 
-    def draw_rail(self, c):
-        y = DECK_Y - 22
-        for x in range(10, VW, 36):                               # stanchions
-            c.fill((40, 38, 50), (x, y, 3, 24))
-            c.fill((214, 216, 226), (x, y, 2, 24))
-            c.fill((255, 255, 255), (x, y, 1, 24))
-        for yy, th in ((y, 2), (y + 9, 1)):                       # top rail and the wire below it
-            c.fill((40, 38, 50), (0, yy + th, VW, 1))
-            c.fill((226, 228, 238), (0, yy, VW, th))
+    def draw_title(self, c):
+        self._canvas = c
+        t = self.t
+        st = get_set("flats")
 
-    def draw_furniture(self, c):
-        g = self.game
-        deck = DECK_Y + 28                                   # the line the feet stand on
-        # --- you, out on the planks with the belt round your waist
-        frames = g.frames
-        fr = IDLE_SEQ[int(self.t * 3.4) % len(IDLE_SEQ)]
-        sx = 74
-        sy = deck - SPRITE_FEET
-        c.blit(g.shadow, (sx - 24, deck - 6))
-        c.blit(frames[fr], (sx - HIP_X, sy))
-        c.blit(g.belt, (sx - HIP_X + 21, sy + 41 + int(math.sin(self.t * 1.3))))
-        # --- a little table with two cold ones between you
-        tx, ty = 138, deck - 20
-        c.fill((30, 26, 38), (tx - 1, ty + 7, 30, 15))
-        c.fill((236, 232, 224), (tx, ty + 6, 28, 4))
-        c.fill((186, 180, 172), (tx + 11, ty + 10, 6, 12))
-        c.fill((30, 26, 38), (tx + 9, ty + 21, 10, 2))
-        for i, dx in enumerate((4, 20)):
-            c.fill((30, 26, 38), (tx + dx - 1, ty - 2, 6, 10))
-            c.fill((255, 226, 140) if i == 0 else (190, 232, 255), (tx + dx, ty - 1, 4, 8))
-            c.fill((255, 255, 255), (tx + dx, ty - 1, 4, 1))
-            c.fill((255, 120, 140), (tx + dx + 2, ty - 3, 2, 2))
-        # --- Doc, flat out in a lounger, finally off his feet
-        self.draw_doc(c, 196, deck - 24)
+        def make():
+            bg = pygame.transform.smoothscale(st["bg"].subsurface((600, 200, 1320, 720)), (CW + 20, CH))
+            bg.fill((90, 90, 110), special_flags=pygame.BLEND_RGB_MULT)
+            return bg
+        c.blit(self.cached("title_bg", make), (-int(min(t, 5) * 3), 0))
+        self.fx_front(c, type("X", (), {"set": st, "spec": {}})(), t)
+        a = int(255 * min(1.0, max(0.0, (t - 0.3) / 0.8)))
+        self.put(pfont(110), "NOBODY", (244, 240, 230), (CW // 2, CH // 2 - 64), a, center=True)
+        a2 = int(255 * min(1.0, max(0.0, (t - 1.1) / 0.8)))
+        self.put(pfont(24), "F R O M     T H E     F L A T S", (220, 186, 110), (CW // 2, CH // 2 + 22), a2, center=True)
 
-    def draw_doc(self, c, x, y):
-        """A lounger with the old man in it, straw hat tipped down over the eyes."""
-        ol, canvas, canvas_s = (34, 28, 44), (84, 142, 206), (56, 102, 156)
-        shirt, flower1, flower2 = (250, 242, 206), (236, 120, 110), (132, 198, 148)
-        skin, skin_s, hair = (176, 124, 86), (138, 94, 64), (228, 228, 234)
-        pygame.draw.polygon(c, ol, [(x - 3, y + 34), (x + 20, y + 4), (x + 28, y + 10), (x + 7, y + 37)])
-        pygame.draw.polygon(c, canvas, [(x, y + 33), (x + 20, y + 7), (x + 25, y + 11), (x + 6, y + 35)])
-        pygame.draw.polygon(c, canvas_s, [(x + 2, y + 34), (x + 22, y + 9), (x + 25, y + 11), (x + 6, y + 35)])
-        c.fill(ol, (x + 5, y + 32, 52, 8))
-        c.fill(canvas, (x + 6, y + 33, 50, 6))
-        c.fill(canvas_s, (x + 6, y + 37, 50, 2))
-        for lx in (x + 10, x + 50):
-            c.fill(ol, (lx, y + 39, 4, 9))
-            c.fill((70, 66, 84), (lx + 1, y + 39, 2, 9))
-        c.fill(ol, (x + 11, y + 15, 21, 20))                  # reclined torso
-        c.fill(shirt, (x + 12, y + 16, 19, 18))
-        for row, col in ((y + 18, flower1), (y + 23, flower2), (y + 28, flower1)):
-            for sx2 in range(x + 13, x + 30, 5):
-                c.fill(col, (sx2, row, 2, 2))
-        c.fill(ol, (x + 29, y + 30, 28, 9))                   # legs along the seat
-        c.fill((68, 88, 148), (x + 29, y + 31, 26, 7))
-        c.fill((52, 68, 120), (x + 29, y + 36, 26, 2))
-        c.fill(ol, (x + 53, y + 29, 9, 9))                    # white sneakers, always
-        c.fill((238, 234, 228), (x + 54, y + 30, 7, 7))
-        c.fill((186, 182, 176), (x + 54, y + 35, 7, 2))
-        c.fill(ol, (x + 7, y + 24, 7, 11))                    # near arm hanging off the side
-        c.fill(shirt, (x + 8, y + 25, 5, 6))
-        c.fill(skin, (x + 8, y + 31, 5, 4))
-        pygame.draw.circle(c, ol, (x + 13, y + 10), 8)        # head
-        pygame.draw.circle(c, skin, (x + 13, y + 10), 7)
-        c.fill(skin_s, (x + 8, y + 11, 3, 4))
-        c.fill(hair, (x + 7, y + 5, 12, 3))
-        c.fill(skin_s, (x + 15, y + 14, 4, 1))                # the line of a mouth
-        c.fill(ol, (x + 2, y + 1, 23, 5))                     # straw hat, pulled down
-        c.fill((242, 230, 192), (x + 3, y + 2, 21, 3))
-        c.fill((214, 194, 152), (x + 3, y + 4, 21, 1))
-        c.fill((196, 90, 90), (x + 5, y + 2, 17, 1))
-        c.fill((30, 26, 38), (x + 14, y + 9, 6, 3))           # sunglasses
-        c.fill((90, 150, 210), (x + 15, y + 9, 2, 1))
+    def headline_paper(self, e):
+        paper = pygame.Surface((450, 280))
+        paper.fill((236, 230, 214))
+        pygame.draw.rect(paper, (40, 36, 34), (15, 13, 420, 2))
+        for txt, size, y, col in (("THE   DAILY   LEDGER", 32, 22, (30, 28, 28)), (self.host.fmt(e[1]), 40, 66, (24, 22, 22)),
+                                  (self.host.fmt(e[2]), 17, 102, (60, 56, 52))):
+            img = pfont(size).render(txt, False, col)
+            paper.blit(img, (225 - img.get_width() // 2, y))
+        pygame.draw.rect(paper, (40, 36, 34), (15, 54, 420, 1))
+        ph = pygame.Rect(20, 126, 190, 136)
+        pygame.draw.rect(paper, (90, 88, 86), ph)
+        sub = paper.subsurface(ph)
+        headline_figure(self).draw(sub, ph.w // 2, ph.h + 36)
+        if hasattr(pygame.transform, "grayscale"):
+            paper.blit(pygame.transform.grayscale(sub.copy()), ph)
+        for yy in range(ph.y, ph.bottom, 3):
+            pygame.draw.line(paper, (150, 146, 140), (ph.x, yy), (ph.right - 1, yy), 1)
+        for k2 in range(12):
+            pygame.draw.rect(paper, (150, 146, 140), (225, 132 + k2 * 10, 200 if k2 % 4 != 3 else 130, 4))
+        return paper
+
+    def draw_headline(self, c, e):
+        t = self.t
+        c.fill((16, 14, 18))
+        k = min(1.0, t / 0.6)
+        paper = self.cached(("paper", e[1]), lambda: self.headline_paper(e))
+        if k < 1.0:
+            img = pygame.transform.rotate(pygame.transform.scale(paper, (max(1, int(450 * (0.3 + 0.7 * k))),
+                                                                          max(1, int(280 * (0.3 + 0.7 * k))))), (1 - k) * 380 - 4)
+        else:
+            img = self.cached(("paper_rest", e[1]), lambda: pygame.transform.rotate(paper, -4))
+        c.blit(img, img.get_rect(center=(CW // 2, CH // 2)))
+
+    def vs_half(self, side, who, fit, col):
+        w = CW // 2 + 40
+        base = pygame.Surface((w, CH))
+        vgrad(base, (0, 0, w, CH), [(0, _shade(col, -0.78)), (1, _shade(col, -0.45))])
+        add_glow(base, (w // 2, CH // 2), 210, col, 0.35, 1.5)
+        vs_figure(self, side, who, fit, col).draw(base, w // 2 + (14 if side == 0 else -14), 575 + 30)
+        out = pygame.Surface((w, CH), pygame.SRCALPHA)
+        out.blit(base, (0, 0))
+        mask = pygame.Surface((w, CH), pygame.SRCALPHA)
+        poly = [(0, 0), (w, 0), (w - 80, CH), (0, CH)] if side == 0 else [(80, 0), (w, 0), (w, CH), (0, CH)]
+        pygame.draw.polygon(mask, (255, 255, 255, 255), poly)
+        out.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        return out
+
+    def draw_vs(self, c, e):
+        self._canvas = c
+        t = self.t
+        c.fill((10, 8, 14))
+        for side, (who, fit, name, sub, col) in ((0, e[1]), (1, e[2])):
+            sl = min(1.0, t / 0.35)
+            half = self.cached(("vs", side), lambda: self.vs_half(side, who, fit, col))
+            x = (-CW // 2 * (1 - sl)) if side == 0 else (CW // 2 - 40 + CW // 2 * (1 - sl))
+            c.blit(half, (int(x), 0))
+            nx = 26 if side == 0 else CW - 26
+            for txt, f, dy, cc in ((self.host.fmt(name), pfont(40), 0, (250, 248, 240)), (self.host.fmt(sub), pfont(18), 30, _shade(col, 0.2))):
+                img = f.render(txt, False, cc)
+                sh = f.render(txt, False, (0, 0, 0))
+                xx = nx if side == 0 else nx - img.get_width()
+                c.blit(sh, (xx + 2, CINE_BAR + 10 + dy + 2))
+                c.blit(img, (xx, CINE_BAR + 10 + dy))
+        if t > 0.35:
+            k = min(1.0, (t - 0.35) / 0.2)
+            self.put(pfont(int(96 - 24 * k)), "VS", (255, 214, 90), (CW // 2, CH // 2 - int(30 - 8 * k)), center=True)
+
+
+def headline_figure(film):
+    return get_figure("you", "trunks", "arms_up", 150, ((1.0, -0.6), (255, 255, 255), (110, 110, 110), (180, 180, 180)), 1,
+                      film.look_for("you", "trunks"))
+
+
+def vs_figure(film, side, who, fit, col):
+    light = ((1.0 if side == 0 else -1.0, -0.5), (255, 246, 230), (70, 60, 90), col)
+    return get_figure(who, fit, "arms_crossed" if side else "guard", 575, light, 1 if side == 0 else -1,
+                      film.look_for(who, fit), -40)
+
+
+_VIGNETTE = None
+_GRAIN = None
+
+
+# ============================================================ the story
+# Only a handful of nights get a scene: where it starts, the man who wants to buy you, the rival, the
+# belt, the camp, the heart, the title, and how it ends. Everything else is just the next fight.
+# Lines move on by themselves; ENTER hurries them; S skips to the next decision.
+NO_GLOVES = dict(gloves=None)
+
+STORY = dict(
+    open=[
+        ("place", "THE FLATS", "2:10 AM"),
+        S("flats", A("you", "hood_up", WALK_CYCLE, -230, 1, dx=WALK_SPEED), cam="wide", x=-90),
+        ("cap", "Nobody gets out of the Flats. Everybody says so."),
+        ("place", "PARKING LEVEL B2", "FIFTY DOLLARS, WINNER TAKE ALL"),
+        S("garage", A("you", "tank", "guard", -30, 1), A("thug", "tank", "guard", 30, -1), cam="wide", x=0, sfx=[(0.0, "crowd")]),
+        ("hold", 1.7),
+        S("garage", A("you", "tank", "cross", -21, 1), A("thug", "tank", "hit", 21, -1), cam="med", x=0,
+          hits=[(0.12, "big")], sfx=[(0.12, "crit")]),
+        ("hold", 1.1),
+        S("garage", A("you", "tank", "stand", -40, 1), A("thug", "tank", "down", 40, -1), cam="wide", x=0, sfx=[(0.1, "cheer")]),
+        ("hold", 1.4),
+        S("garage", A("doc", "doc_coat", "pockets", 60, -1), cam="full", x=40, dark=150,
+          light=((0.3, -1.0), (150, 170, 160), (50, 60, 64), (110, 170, 150))),
+        ("hold", 1.8),
+        ("place", "IRON JAW GYM", "5:40 AM"),
+        S("gym_ext", A("you", "hood_up", "stand", 50, -1), A("doc", "doc_coat", WALK_CYCLE, -110, 1, dx=WALK_SPEED, stop=-12, then="pockets"),
+          cam="wide", x=10),
+        ("hold", 3.4),
+        S("gym_ext", A("doc", "doc_coat", "pockets", -12, 1), A("you", "hood_up", "stand", 50, -1), cam="med", x=19),
+        ("doc", "Gym's been closed eleven years, kid."),
+        ("you", "Then why are you here at 5:40?"),
+        ("doc", "...Habit."),
+        S("gym_ext", A("doc", "doc_coat", "pockets", -12, 1), cam="close", x=4),
+        ("doc", "I saw you in that garage last night. All heart. No head."),
+        S("gym_ext", A("you", "hood_up", "stand", 50, -1), cam="close", x=58),
+        ("you", "So teach me the head part."),
+        S("gym_ext", A("doc", "doc_coat", "pockets", -12, 1), A("you", "hood_up", "stand", 50, -1), cam="med", x=19),
+        ("doc", "Church hall on Ninth. Friday. Win, and you can come back Monday."),
+        ("title",),
+    ],
+    marlow=[
+        ("place", "THE FLATS", "5:40 AM, EVERY DAY"),
+        S("street", A("you", "tracksuit", RUN_CYCLE, -135, 1, dx=RUN_SPEED), cam="wide", x=-100, pan=RUN_SPEED),
+        ("hold", 2.0),
+        S("gym", A("you", "training", "hook", -160, 1), cam="full", x=-150,
+          hits=[(0.25, "small"), (0.75, "small"), (1.25, "big")], sfx=[(0.25, "hit_body"), (0.75, "hit_body"), (1.25, "hit_body_big")]),
+        ("hold", 1.7),
+        S("gym", A("doc", "cardigan", "pockets", -40, 1), cam="med", x=-30),
+        ("doc", "Again."),
+        S("gym", A("doc", "cardigan", "pockets", -70, 1), A("you", "training", "stand", -30, 1),
+          A("vince", "coat", WALK_CYCLE, 125, -1, dx=-WALK_SPEED, stop=40), cam="wide", x=0),
+        ("hold", 3.0),
+        ("vince", "Doc Hayes. Still breathing. Good for you."),
+        ("doc", "What do you want, Vince?"),
+        S("gym", A("vince", "coat", "gesture", 40, -1), cam="med", x=30),
+        ("vince", "Him. I've got a TV card, a golden boy named Dante Cruz, and nobody to feed him."),
+        ("vince", "Sign with me, kid. Real money. Or keep doing church halls with the old man."),
+        S("gym", A("you", "training", "stand", -30, 1), A("vince", "coat", "pockets", 40, -1), cam="med", x=5),
+        ("choice", "promoter", "Marlow's contract is on the table.",
+         [("SIGN WITH MARLOW", "marlow", "Bigger fights, sooner. His rules."),
+          ("STAY WITH DOC", "doc", "The long way round.")]),
+        ("?", "promoter=marlow", [
+            ("you", "Where do I sign?"),
+            S("gym", A("doc", "cardigan", "pockets", -70, 1), cam="med", x=-60),
+            ("doc", "...I'll still carry the bucket.")]),
+        ("?", "promoter=doc", [
+            ("you", "I've got a trainer."),
+            ("vince", "Then you'll fight on my shows for nothing, kid.")]),
+    ],
+    press=[
+        ("place", "PRESS CONFERENCE", "THE MARLOW PALACE"),
+        S("press", A("you", "suit", "stand", -62, 1), A("vince", "grey_suit", "stand", -6, -1, depth=0.93),
+          A("cruz", "white_suit", "stand", 56, -1), cam="wide", x=0),
+        ("cruz", "No amateur career. No coach till last month. He's a YouTube video."),
+        S("press", A("cruz", "white_suit", "gesture", 30, -1), cam="med", x=18),
+        ("cruz", "I've had a trainer since I was six years old."),
+        S("press", A("you", "suit", "stand", -30, 1), cam="med", x=-20),
+        ("choice", "press", "The microphones are on.",
+         [("STAY COOL", "respect", "He stays sharp."),
+          ("TALK BACK", "trash", "He comes in angry: harder, but reckless.")]),
+        ("?", "press=respect", [("you", "Must've been nice. See you Friday.")]),
+        ("?", "press=trash", [
+            ("you", "Six years old? I was working at six. Friday you find out what that's worth."),
+            S("press", A("cruz", "white_suit", "point", 30, -1), cam="med", x=18),
+            ("cruz", "You're dead Friday. You hear me? Dead.")]),
+        S("press", A("you", "suit", "stand", -23, 1), A("cruz", "white_suit", "stand", 23, -1), cam="med", x=0, sfx=[(0.0, "crowd")]),
+        ("hold", 2.2),
+    ],
+    cruz_won=[
+        ("headline", "NOBODY FROM THE FLATS", "Unknown stops Olympic champion Cruz in his own building"),
+    ],
+    belt_intro=[
+        ("?", "promoter=marlow", [
+            ("place", "MARLOW PROMOTIONS", "42ND FLOOR"),
+            S("office", A("you", "suit", "stand", -30, 1), A("vince", "grey_suit", "stand", 110, -1), cam="wide", x=40),
+            ("vince", "The state title. The champion is my fighter too, and I've got plans for him."),
+            S("office", A("vince", "grey_suit", "gesture", 110, -1), cam="med", x=96),
+            ("vince", "Round four, you go down and stay down. Twenty grand tonight. Next year, I give you Reyes."),
+            S("office", A("you", "suit", "stand", -30, 1), cam="med", x=-16),
+            ("choice", "dive", "Twenty grand and a title shot.",
+             [("TAKE THE DEAL", "take", "Lie down in round four."),
+              ("TELL HIM NO", "refuse", "His judges. Win it early.")]),
+            ("?", "dive=take", [("you", "...Round four."),
+                                S("office", A("vince", "grey_suit", "stand", 110, -1), cam="med", x=96),
+                                ("vince", "Smart kid.")]),
+            ("?", "dive=refuse", [("you", "I don't lie down. Not for you. Not for anybody."),
+                                  S("office", A("vince", "grey_suit", "stand", 110, -1), cam="med", x=96),
+                                  ("vince", "Then don't expect the judges to like you.")])]),
+        ("?", "promoter=doc", [
+            ("place", "IRON JAW GYM", "11:20 PM"),
+            S("gym:night", A("doc", "cardigan", "stand", -24, 1), A("you", "hoodie", "stand", 26, -1), cam="wide", x=0),
+            ("doc", "TV called. The number six man in the world needs an opponent. Ten days from now."),
+            S("gym:night", A("doc", "cardigan", "gesture", -24, 1), cam="med", x=-12),
+            ("doc", "Ten days isn't a camp. It's a prayer. Or we stay the course and win the state title first."),
+            S("gym:night", A("doc", "cardigan", "stand", -24, 1), A("you", "hoodie", "stand", 26, -1), cam="med", x=0),
+            ("choice", "notice", "Prime time now, or the belt first?",
+             [("TAKE THE TV FIGHT", "take", "No camp. The country watching."),
+              ("STAY ON SCHEDULE", "wait", "The state title first.")]),
+            ("?", "notice=take", [("you", "Call them back."), ("doc", "God help us.")]),
+            ("?", "notice=wait", [("you", "Belt first."), ("doc", "First patient thing you've ever said.")])]),
+    ],
+    belt_won=[
+        ("?", "dive=take", [("?", "!doc_gone", [
+            S("locker", A("doc", "cardigan", "pockets", -70, 1), A("you", "trunks", "stand", -26, 1),
+              A("vince", "coat", "point", 40, -1), cam="wide", x=-10),
+            ("vince", "You just cost me a lot of money, kid."),
+            ("you", "Keep your twenty grand."),
+            ("vince", "Then you'll never fight in this state again."),
+            ("set", "blacklisted")]),
+                            ("?", "doc_gone", [
+            S("locker", A("cutman", "sweats", "pockets", -70, 1), A("you", "trunks", "stand", -26, 1),
+              A("vince", "coat", "stand", 40, -1), cam="wide", x=-10),
+            ("vince", "Rematch money. Everybody gets paid twice. You're learning, kid."),
+            S("locker", A("you", "trunks", "stand", -26, 1), cam="med", x=-14),
+            ("you", "I'm not your kid, Vince.")])]),
+        ("?", "dive=refuse", [
+            S("locker", A("doc", "cardigan", "stand", -60, 1), A("you", "trunks", "stand", -20, 1),
+              A("vince", "coat", "stand", 50, -1), cam="wide", x=-4),
+            ("vince", "...Get out of my sight."),
+            S("locker", A("doc", "cardigan", "stand", -60, 1), cam="med", x=-48),
+            ("doc", "Best night I've had in eleven years."),
+            ("set", "free")]),
+    ],
+    belt_lost=[
+        ("?", "dive=take", [("?", "!doc_gone", [
+            S("locker", A("you", "trunks", "sit", -20, 1), A("doc", "cardigan", "stand", 40, -1), cam="wide", x=6),
+            ("doc", "Round four. I've watched a hundred men lie down."),
+            S("locker", A("doc", "cardigan", "stand", 40, -1), cam="med", x=30),
+            ("doc", "I won't watch another one sell himself to that man. Find another trainer."),
+            ("set", "doc_gone")])]),
+    ],
+    act3=[
+        ("?", "doc_gone", [
+            ("place", "IRON JAW GYM", "5:40 AM"),
+            S("gym_ext", A("you", "hood_up", "stand", 50, -1), A("doc", "doc_coat", WALK_CYCLE, -110, 1, dx=WALK_SPEED, stop=-12, then="pockets"),
+              cam="wide", x=10),
+            ("hold", 3.4),
+            S("gym_ext", A("doc", "doc_coat", "pockets", -12, 1), A("you", "hood_up", "stand", 50, -1), cam="med", x=19),
+            ("doc", "...You're late."),
+            ("you", "It's 5:40."),
+            ("doc", "You're eight months late."),
+            ("you", "I'm sorry, Doc."),
+            ("doc", "Get inside. It's cold."),
+            ("unset", "doc_gone")]),
+        ("place", "TRAINING CAMP", "THE MOUNTAINS"),
+        S("mountains", A("you", "parka", RUN_CYCLE, -135, 1, dx=RUN_SPEED), cam="wide", x=-100, pan=RUN_SPEED),
+        ("hold", 2.0),
+        S("mountains", A("doc", "parka", "pockets", -26, 1), A("you", "parka", "stand", 26, -1), cam="wide", x=0),
+        ("you", "Why'd Reyes leave you?"),
+        S("mountains", A("doc", "parka", "pockets", -26, 1), cam="med", x=-14),
+        ("doc", "Marlow offered him money. I offered him 5:40 in the morning."),
+        ("doc", "He wanted to be rich. You want to be remembered. That's worse. It never pays in full."),
+    ],
+    cruz2_pre=[
+        ("place", "WEIGH-IN", "THE FINAL ELIMINATOR"),
+        S("press", A("you", "trunks", "guard", -25, 1, over=NO_GLOVES), A("cruz", "trunks", "guard", 25, -1, over=NO_GLOVES),
+          cam="med", x=0, sfx=[(0.0, "crowd")]),
+        ("cruz", "Marlow dropped me the night you beat me. Didn't even come to the locker room."),
+        ("?", "press=trash", [("cruz", "I train in a garage now. Go on. Say something.")]),
+        ("?", "press=respect", [("cruz", "You were decent to me when you didn't have to be. Doesn't mean I'll go easy.")]),
+    ],
+    cruz2_won=[
+        S("locker", A("you", "trunks", "sit", -20, 1), A("cruz", "tracksuit", "stand", 36, -1), cam="wide", x=8),
+        ("cruz", "Go take his belt, man. You beat me fair. Twice."),
+    ],
+    doc_heart=[
+        ("place", "ST. VINCENT'S HOSPITAL", "2:14 AM"),
+        S("hospital", A("doc", "gown", "sit_bed", -112, 1, y=-13), A("you", "hoodie", "sit", 52, -1), cam="wide", x=-30),
+        ("you", "They found you on the gym floor, Doc. At four in the morning."),
+        S("hospital", A("doc", "gown", "sit_bed", -112, 1, y=-13), cam="med", x=-92),
+        ("doc", "It's the heart. Six weeks, they say. The fight's in three."),
+        ("doc", "Don't you dare pull out for me."),
+        S("hospital", A("you", "hoodie", "sit", 52, -1), cam="med", x=40),
+        ("choice", "heart", "The title shot, or Doc in your corner.",
+         [("FIGHT ON SCHEDULE", "fight", "Gus works your corner."),
+          ("POSTPONE THE TITLE", "wait", "One more fight. Wait for Doc.")]),
+        ("?", "heart=fight", [
+            S("hospital", A("doc", "gown", "sit_bed", -112, 1, y=-13), cam="med", x=-92),
+            ("doc", "Gus will work your corner. I'll be listening on the radio.")]),
+        ("?", "heart=wait", [
+            ("you", "There'll be other title shots. There's one of you."),
+            S("hospital", A("doc", "gown", "sit_bed", -112, 1, y=-13), cam="med", x=-92),
+            ("doc", "...Sentimental idiot."),
+            ("do", "postpone")]),
+    ],
+    stay_busy_pre=[
+        ("place", "IRON JAW GYM", "SIX WEEKS LATER"),
+        S("gym", A("doc", "cardigan", "stand", -24, 1), A("you", "tracksuit", "stand", 26, -1), cam="wide", x=0),
+        ("doc", "Look at me. Upright. The doctors hate it."),
+        ("doc", "Reyes is telling people you ducked him. Let's go shut him up."),
+    ],
+    title_pre=[
+        ("place", "THE GARDEN", "TITLE NIGHT"),
+        ("?", "heart=fight", [
+            S("locker", A("you", "robe", "stand", -20, 1), A("cutman", "sweats", "pockets", 34, -1), cam="wide", x=6),
+            ("cutman", "Doc's on the radio. He says jab."),
+            ("you", "Tell him I heard.")]),
+        ("?", "!heart=fight", [
+            S("locker", A("you", "robe", "stand", -20, 1), A("doc", "cardigan", "stand", 34, -1), cam="wide", x=6),
+            ("doc", "Kid -"),
+            S("locker", A("you", "robe", "stand", -20, 1), cam="med", x=-8),
+            ("you", "No speeches, Doc."),
+            S("locker", A("doc", "cardigan", "stand", 34, -1), cam="med", x=24),
+            ("doc", "...5:40 tomorrow. Champ or not.")]),
+        S("tunnel", A("corner", None, WALK_CYCLE, -140, 1, dx=WALK_SPEED), A("you", "robe", WALK_CYCLE, -105, 1, dx=WALK_SPEED),
+          cam="wide", x=-100, pan=WALK_SPEED, sfx=[(0.0, "roar")]),
+        ("hold", 2.6),
+        ("vs", ("you", "robe", "YOU", "{record}   -   THE FLATS", (130, 200, 255)),
+               ("reyes", "gold_robe", "VICTOR REYES", "40-0   -   THE CROWN", (255, 214, 90))),
+    ],
+    finale=[
+        S("arena", A("you", "trunks", "arms_up", 0, 1), cam="full", x=0, fx=["confetti"], sfx=[(0.0, "roar")]),
+        ("cap", "\"...AND THE NEW LIGHTWEIGHT CHAMPION OF THE WORLD...\""),
+        ("place", "BUILDING C", "THE ROOF"),
+        S("rooftop", A("you", "tracksuit", "stand", -24, 1), A("doc", "cardigan", "stand", 24, -1), cam="wide", x=0),
+        ("?", "losses=0", [("doc", "Not one loss. The whole division, and not one man beat you."),
+                           ("you", "Somebody would've. Eventually."),
+                           ("doc", "Not yet, champ.")]),
+        ("?", "losses>0", [("doc", "You know what I keep thinking about? Not the belt. The morning after you lost."),
+                           ("doc", "5:40. You were already on the step.")]),
+        ("?", "dive=take", [("you", "Doc... round four."),
+                            ("doc", "You came back. Leave it up here.")]),
+        S("rooftop", A("you", "tracksuit", "stand", -24, 1), A("doc", "cardigan", "stand", 24, -1), cam="med", x=0),
+        ("doc", "Victor called. First time in eleven years. Said you're the real thing."),
+        ("you", "Same time tomorrow?"),
+        ("doc", "5:40, champ. Not 5:41."),
+        ("end", "LIGHTWEIGHT CHAMPION OF THE WORLD", "{record_line}"),
+    ],
+    retire=[
+        ("place", "IRON JAW GYM", "LIGHTS OUT"),
+        S("gym:night", A("you", "hoodie", "stand", -22, 1), A("doc", "cardigan", "stand", 28, -1), cam="wide", x=0),
+        ("doc", "Commission pulled the license this morning. Twelve months."),
+        ("?", "dive=take", [("you", "I took his money, Doc. Once. I think about it every day."),
+                            ("doc", "I know. But you fought honest after. That counts.")]),
+        S("gym:night", A("doc", "cardigan", "stand", 28, -1), cam="med", x=16),
+        ("doc", "You had it, kid. On your night, you had it as much as any of them."),
+        ("doc", "Come work the corner with me. Teach some kid from nowhere what it cost you."),
+        S("gym:night", A("you", "hoodie", "stand", -22, 1), cam="med", x=-10),
+        ("you", "...Yeah. Okay, Doc."),
+        ("end", "CAREER OVER", "{record_line}"),
+    ],
+    setback=[
+        S("locker", A("you", "trunks", "sit", -20, 1), A("corner", None, "stand", 36, -1), cam="wide", x=8),
+        ("corner", "Sit. Ice on that. We go the long way now: a tune-up, then the rematch."),
+    ],
+    last_chance=[
+        ("corner", "Two losses. One more and they pull your license."),
+        ("you", "Then I don't lose again."),
+    ],
+    title_lost=[
+        S("locker", A("you", "trunks", "sit", -20, 1), A("corner", None, "stand", 36, -1), cam="wide", x=8),
+        ("corner", "Nobody's ever taken him that far. Nobody."),
+        ("corner", "They want it again. Win your tune-up and you get the rematch."),
+    ],
+    rebuilt=[
+        S("locker", A("you", "trunks", "stand", -20, 1), A("corner", None, "stand", 36, -1), cam="wide", x=8),
+        ("corner", "That's the one. They're giving you the rematch."),
+    ],
+)
 
 
 # ============================================================ the info button
@@ -4538,6 +6885,10 @@ class Game:
         self.beat_t = 0.0
         self.thud_pending = None
         self.ko_hold = 2.2
+        self.rec, self.rec_t = [], 0.0           # the last few seconds of the fight, for the replay
+        self.replay = None
+        self._rp_img = {}
+        self._rp_crowd = None
         self.method = None
         self.crowd_ch = None
         if self.sounds:
@@ -4568,7 +6919,9 @@ class Game:
         self.save_data = None
         self.saved_t = 0.0
         self.menu_i = 0
-        self.yacht = None
+        self.film = None                          # the story, when one is playing (see the cinema)
+        self.cine = None                          # ...and the 1280 x 720 picture it draws into
+        self.hires_out = False                    # (main() shows that picture straight to the window)
         self.card_t = 0.0
         self.start_rounds(SPAR_ROUNDS)
         self.result = None
@@ -4639,6 +6992,8 @@ class Game:
         self.seen_ids = [0, 0]
         self.clinch_by = None
         self.dn = None
+        self.replay = None
+        self.rec = []
         self.mash = 0.0
         self.thud_pending = None
         self.method = None
@@ -4835,6 +7190,9 @@ class Game:
         self._tops.clear()                        # these are keyed by sprite-set identity
         self._rot.clear()
         self._port.pop("you", None)
+        for k in [k for k in self._port if isinstance(k, tuple) and k[:2] == ("face", "you")]:
+            del self._port[k]
+        forget_figures("you")                     # he's wearing new kit: redraw him in the story too
         self.player.set_views(self.player_views)
 
     def wear_item(self, key):
@@ -5293,6 +7651,31 @@ class Game:
             self._port[key] = box
         return self._port[key]
 
+    def face(self, key, outfit=None):
+        """The close-up on the corner's card between rounds: his head, doubled, on a backdrop in his
+        colour, looking left toward what he's saying."""
+        k = ("face", key)
+        if k not in self._port:
+            if key == "you":
+                f = pygame.transform.flip(self.frames[PORTRAIT_FRAME], True, False)
+            else:
+                f = self.fighter_frames(key if key in FIGHTERS else "doc", -1)[PORTRAIT_FRAME]
+            top = f.get_bounding_rect().top
+            xs = [x for y in range(top, top + 12) for x in range(FW) if f.get_at((x, y)).a]
+            cx = (min(xs) + max(xs)) // 2
+            n = FACE_SIZE // 2 - 1                          # the crop, before it is doubled
+            head = pygame.Surface((n, n), pygame.SRCALPHA)
+            head.blit(f, (n // 2 - cx, 2 - top))
+            col = FIGHTERS.get(key, FIGHTERS["doc"])["color"]
+            box = pygame.Surface((FACE_SIZE, FACE_SIZE))
+            for y in range(FACE_SIZE):                      # a soft light behind him, darker at the foot
+                box.fill(_mix(_mix(col, (18, 16, 32), 0.72), (12, 10, 22), y / float(FACE_SIZE)), (0, y, FACE_SIZE, 1))
+            box.blit(pygame.transform.scale(head, (n * 2, n * 2)), (1, 2))
+            pygame.draw.rect(box, (12, 10, 22), (0, 0, FACE_SIZE, FACE_SIZE), 1)
+            pygame.draw.rect(box, _mix(col, (92, 80, 120), 0.5), (1, 1, FACE_SIZE - 2, FACE_SIZE - 2), 1)
+            self._port[k] = box
+        return self._port[k]
+
     def career_reset(self, keep_record=False):
         if not keep_record:
             self.idx, self.wins, self.losses = 0, 0, 0
@@ -5309,6 +7692,7 @@ class Game:
         self.offers = []
         self.offer_i = 0
         self.camp_i = 0
+        self.camp_armed = False
         self.judge_bias = 0.0
         self.tier_bump = 0.0
         self.corner = "doc"
@@ -5329,6 +7713,7 @@ class Game:
         self.new_career()
 
     def new_career(self):
+        """A new career opens on the prologue (the first thing in the opening scene)."""
         self.mode = "campaign"
         self.career_reset()
         self.play_scene(STORY["open"], "rung")
@@ -5391,6 +7776,46 @@ class Game:
             ok = c in self.flags
         return ok != neg
 
+    # ------------------------------------------------------------ what the cinema asks the game
+    def who_is(self, who):
+        """'corner' is whoever is working your corner right now"""
+        if who != "corner":
+            return who
+        if self.bout().get("title_fight") and self.cond("heart=fight"):
+            return "cutman"
+        return "cutman" if "doc_gone" in self.flags else "doc"
+
+    def speaker_info(self, who):
+        f = FIGHTERS.get(who, FIGHTERS["doc"])
+        name = f["name"].replace('VICTOR "THE CROWN" REYES', "VICTOR REYES")
+        return name, f["color"]
+
+    def look_for(self, who):
+        """the colours a person wears in the story: yours are your kit's, a fighter's are his ring colours"""
+        if who == "you":
+            out = {}
+            for slot, part, src in (("shorts", "trunks", "shorts"), ("glove", "gloves", "glove"), ("boots", "boots", "boot")):
+                key = self.worn.get(slot, {}).get("color")
+                out["kit:" + part] = ITEMS[key]["color"] if key in ITEMS else SRC[src]
+            return out
+        look = FIGHTERS.get(who, {}).get("look")
+        if look and who not in ("doc", "vince", "cutman"):
+            out = {"kit:trunks": look.get("shorts"), "kit:gloves": look.get("glove"),
+                   "kit:boots": look.get("boots", look.get("glove"))}
+            return {k: v for k, v in out.items() if v}
+        return None
+
+    def film_active(self):
+        """a story is on screen, full size"""
+        return (self.mode == "campaign" and self.film is not None and self.scene is self.film
+                and self.phase in ("scene", "retire", "ending") and not self.pause_open and not self.info_open)
+
+    def draw_film(self):
+        if self.cine is None:
+            self.cine = pygame.Surface((CW, CH))
+        self.film.draw(self.cine)
+        return self.cine
+
     def fmt(self, text):
         key = self.rebuild or self.bout().get("opp") or self.opp_key
         o = FIGHTERS.get(key, FIGHTERS["rusty"])
@@ -5399,7 +7824,10 @@ class Game:
         words = "%d wins, %d losses, %d by knockout" % (w, l, ko) if l else "Unbeaten, %d and oh, %d by knockout" % (w, ko)
         rep = dict(opp=o.get("short", "HIM"), opp_name=o.get("name", "HIM"), home=o.get("home", "OUT OF TOWN").title(),
                    record_words=words, blurb=st["blurb"] if st else "", tip=st["tip"] if st else "",
-                   style=st["name"] if st else "", rounds=self.bout_rounds(), rank=self.rank or "-")
+                   style=st["name"] if st else "", rounds=self.bout_rounds(), rank=self.rank or "-",
+                   record=self.record(), kos=self.kos,
+                   record_line="%s %s   -   %d BY KNOCKOUT" % ("UNDEFEATED " if self.losses == 0 else "RECORD ",
+                                                              self.record(), self.kos))
         try:
             return text.format(**rep)
         except (KeyError, IndexError, ValueError):
@@ -5413,8 +7841,14 @@ class Game:
 
     # ------------------------------------------------------------ the ladder
     def play_scene(self, lines, after, arg=None):
-        self.scene = Scene(self, lines)
+        """Play a bit of story (a Film), then do 'after'. Nothing to play: straight on to 'after'."""
         self.scene_after = (after, arg)
+        film = Film(self, list(lines or ()))
+        if film.done():
+            self.scene = self.film = None
+            self.scene_done()
+            return
+        self.scene = self.film = film
         self.phase, self.phase_t = "scene", 0.0
         self.bubble = None
         self.clear_fx()
@@ -5423,14 +7857,14 @@ class Game:
 
     def scene_done(self):
         what, arg = self.scene_after
-        self.scene = None
+        self.scene = self.film = None
         if what == "intro_done":
             self.bout()["intro_done"] = True
             self.start_rung()
         elif what == "fight":
             self.begin_fight()
-        elif what == "yacht":
-            self.start_yacht()
+        elif what == "ending":
+            self.start_ending()
         else:
             self.start_rung()
 
@@ -5438,16 +7872,14 @@ class Game:
         """Where we are on the ladder: story first, then who you fight, then camp, then the fight."""
         r = self.bout()
         if r.get("intro") and not r.get("intro_done") and not self.rebuild:
-            self.play_scene(STORY[r["intro"]], "intro_done")
+            self.play_scene(STORY.get(r["intro"]), "intro_done")
             return
         if r.get("skip_if") and self.cond(r["skip_if"]) and not self.rebuild:
             self.advance_rung(won=False)
             self.start_rung()
             return
-        if self.rebuild:
-            lines = [("corner", "Tune-up. {opp_name}, out of {home}. {record_words}."),
-                     ("corner", "{blurb}"), ("corner", "{tip}")]
-            self.play_scene(lines, "fight")
+        if self.rebuild:                          # a tune-up: no speeches, just the fight
+            self.begin_fight()
             return
         if r["kind"] == "offer" and not r.get("opp"):
             self.make_offers()
@@ -5463,15 +7895,16 @@ class Game:
         else:
             self.phase, self.phase_t = "camp", 0.0
             self.camp_i = 0
+            self.camp_armed = False
             self.clear_fx()
 
     def play_pre(self):
-        r = self.bout()
-        if r.get("pre"):
-            lines = list(STORY[r["pre"]])
+        """Only the big nights get a scene before the fight. The rest: you know who he is from camp."""
+        lines = STORY.get(self.bout().get("pre"))
+        if lines:
+            self.play_scene(lines, "fight")
         else:
-            lines = list(GENERIC_PRE) + [("you", random.choice(GENERIC_REPLY))]
-        self.play_scene(lines, "fight")
+            self.begin_fight()
 
     def pool(self, tiers, exclude=()):
         keys = [k for k, f in FIGHTERS.items() if f.get("tier") in tiers and f.get("fstyle")
@@ -5543,6 +7976,12 @@ class Game:
         return all(v >= CAMP_MAX for v in self.boosts.values())
 
     def take_camp(self):
+        """First ENTER picks the work, the second one commits to it - a camp is a long time to regret."""
+        if not self.camp_armed:
+            self.camp_armed = True
+            self.snd("blip")
+            return
+        self.camp_armed = False
         name, stat, _ = CAMP[self.camp_i]
         if self.boosts[stat] < CAMP_MAX:          # (maxed out: you still go to camp - you just keep sharp)
             self.boosts[stat] += 1
@@ -5582,7 +8021,7 @@ class Game:
         if key in ("cruz", "cruz2") and self.cond("press=trash"):
             extra = dict(range=-8, combo=0.6, react=0.55, flurry=0.8, atk=(0.4, 0.9))
         if r["kind"] == "title" and self.cond("heart=fight"):
-            self.corner = "preacher"
+            self.corner = "cutman"
         elif "doc_gone" in self.flags:
             self.corner = "cutman"
         else:
@@ -5654,15 +8093,8 @@ class Game:
                 self.rebuild = None
                 self.play_scene(STORY["rebuilt"], "rung")
                 return
-            if r.get("won"):
-                lines = list(STORY[r["won"]])
-            else:
-                lines = list(random.choice(GENERIC_WON))
-            old = self.rank
+            lines = STORY.get(r.get("won")) or []          # most wins: no scene, on to the next one
             self.advance_rung(won=True)
-            if self.rank and self.rank != old:
-                lines.append(("corner", "Rankings came out. You're number %d in the world now." % self.rank
-                              if self.rank > 1 else "You're the mandatory challenger now. Number one."))
             self.play_scene(lines, "rung")
             return
         if self.losses >= MAX_LOSSES:
@@ -5671,9 +8103,9 @@ class Game:
         if r.get("title_fight"):
             lines = list(STORY["title_lost"])
         elif self.rebuild:
-            lines = list(STORY["setback"])[:1] + [("corner", "One more tune-up. Then the rematch.")]
+            lines = list(STORY["setback"])
         else:
-            lines = (list(STORY[r["lost"]]) if r.get("lost") else list(random.choice(GENERIC_LOST))) + list(STORY["setback"])
+            lines = list(STORY.get(r.get("lost")) or []) + list(STORY["setback"])
         if self.losses == MAX_LOSSES - 1:
             lines += list(STORY["last_chance"])
         tiers = (max(1, min(r["tiers"]) - 1),)
@@ -5682,7 +8114,7 @@ class Game:
 
     def start_retire(self):
         self.ending = "retire"
-        self.scene = Scene(self, STORY["retire"])
+        self.scene = self.film = Film(self, STORY["retire"])
         self.scene_after = (None, None)
         self.phase, self.phase_t = "retire", 0.0
         self.card_t = 0.0
@@ -5690,13 +8122,12 @@ class Game:
         self.clear_fx()
         self.snd("sad")
 
-    def start_yacht(self):
+    def start_ending(self):
+        """Champion: the ending cutscene, then the last talk on the roof where it started."""
         self.ending = "champion"
-        self.yacht = self.yacht or Yacht(self)
-        self.yacht.reset()
-        self.scene = Scene(self, STORY["yacht"], top=True)
+        self.scene = self.film = Film(self, STORY["finale"])
         self.scene_after = (None, None)
-        self.phase, self.phase_t = "yacht", 0.0
+        self.phase, self.phase_t = "ending", 0.0
         self.card_t = 0.0
         self.bubble = None
         self.clear_fx()
@@ -5724,10 +8155,18 @@ class Game:
             self.snd("blip")
         elif self.phase == "camp":
             self.camp_i = (self.camp_i + d) % len(CAMP)
+            self.camp_armed = False
             self.snd("blip")
-        elif self.phase in ("scene", "retire", "yacht") and self.scene and self.scene.choosing():
+        elif self.phase in ("scene", "retire", "ending") and self.scene and self.scene.choosing():
             self.scene.move(d)
             self.snd("blip")
+
+    def skip_story(self):
+        """S during a story: on to the next decision (or the end of it)."""
+        if self.film is not None and self.scene is self.film:
+            self.film.skip_all()
+            if self.film.done() and self.phase == "scene":
+                self.scene_done()
 
     def next_label(self):
         """What the victory screen says is coming up."""
@@ -5756,14 +8195,12 @@ class Game:
             return
         self.phase_t += dt
         self.saved_t -= dt if self.saved_t > 0 else -dt if self.saved_t < 0 else 0
-        if self.phase in ("scene", "menu", "retire", "yacht", "offers", "camp"):
+        if self.phase in ("scene", "menu", "retire", "ending", "offers", "camp"):
             if self.scene:
                 self.scene.update(dt)
                 if self.scene.done() and self.phase == "scene":
                     self.scene_done()
-            if self.phase == "yacht" and self.yacht:
-                self.yacht.update(dt)
-            if self.phase in ("retire", "yacht") and (not self.scene or self.scene.done()):
+            if self.phase in ("retire", "ending") and (not self.scene or self.scene.done()):
                 self.card_t += dt            # the final card has been up this long
             return
         p.want_block = c.want_block = None
@@ -5914,11 +8351,12 @@ class Game:
             elif ph == "camp":
                 self.take_camp()
             elif ph == "champion" and self.phase_t > 1.5:
-                self.start_yacht()
-            elif ph in ("retire", "yacht"):
+                self.start_ending()
+            elif ph in ("retire", "ending"):
                 if self.scene and not self.scene.done():
                     self.scene.advance()
-                elif self.card_t > 0.5:
+                if not self.scene or self.scene.done():      # past the last card: back to the gym
+                    self.scene = self.film = None
                     clear_career()
                     self.reset_bag()
 
@@ -6179,6 +8617,7 @@ class Game:
         if self.pause_open:                       # ...and so does the menu
             self.clock += dt
             return
+        raw_dt = dt
         if self.slowmo > 0:                       # slow motion on the big moments
             self.slowmo -= dt
             dt *= 0.35
@@ -6190,6 +8629,7 @@ class Game:
             return
         if self.hitstop > 0:
             self.hitstop -= dt
+            self.update_replay(raw_dt, dt, record=False)
             return
         self.combo_t -= dt
         if self.combo_t <= 0:
@@ -6207,6 +8647,7 @@ class Game:
             self.update_campaign(dt, move, want)
         else:
             self.update_spar(dt, move, want)
+        self.update_replay(raw_dt, dt)
 
     def update_spar(self, dt, move, want):
         p, c = self.player, self.cpu
@@ -6267,7 +8708,7 @@ class Game:
                     self.dust(t.head_pos()[0], t.gy())
                 if self.phase_t > 0.5 and self.ref.arrived() and self.ref.pose not in ("wave_a", "wave_b"):
                     self.ref.set_pose("wave_a", 99)
-                if self.phase_t > self.ko_hold:
+                if self.phase_t > self.ko_hold and not self.replay_running():   # let the replay finish
                     self.phase, self.phase_t = "result", 0.0
         self.ref.update(dt)
 
@@ -7002,6 +9443,7 @@ class Game:
         self.snd("roar" if self.arena else "crowd")
         self.excite(1.0)
         self.combo = 0
+        self.start_replay(d)
 
     def ko_fall_style(self, d, att):
         """What just happened to him, in one word. The punch comes first: a hook turns a man
@@ -7030,9 +9472,245 @@ class Game:
         self.thud_pending = d
         self.snd("ko_boom")
         self.end_fight(loser=d, method="OUT COLD")
+        self.start_replay(d)
 
     def opp_short(self):
         return self.opp["short"] if self.mode == "campaign" else "THE CPU"
+
+    # ------------------------------------------------------------ the TV replay
+    def replay_snap(self, f):
+        """What the replay needs of him this frame: where his feet are, which way he faces, which
+        drawing he is in (or, out cold, the picture of him lying there and where it sits)."""
+        if f.out_cold:
+            img, x, y = f.lying()
+            return (f, f.x, f.z, f.ang, None, (img, x - int(f.x), y - f.gy(), f.facing))
+        ux, uz = f.u()
+        l = f.lunge()
+        return (f, f.x + ux * l, f.z + uz * l, f.ang, f.current_frame(), None)
+
+    def start_replay(self, d):
+        if self.mode != "bag":
+            self.replay = dict(who=d, t=0.0, kd=self.rec_t, clip=None, kill=None)
+
+    def replay_running(self):
+        """Still worth holding the K.O. screen for (it has not started fading out yet)."""
+        return self.replay is not None and self.replay["kill"] is None
+
+    def replay_shown(self):
+        return self.replay is not None and self.replay["clip"] is not None
+
+    def update_replay(self, raw, dt, record=True):
+        if record and self.mode != "bag" and self.phase in ("fight", "down", "ko"):
+            self.rec_t += dt
+            self.rec.append((self.rec_t, (self.replay_snap(self.player), self.replay_snap(self.cpu))))
+            if len(self.rec) > 64 and self.rec[0][0] < self.rec_t - REPLAY_KEEP:
+                del self.rec[:bisect.bisect_left(self.rec, self.rec_t - REPLAY_KEEP, key=lambda e: e[0])]
+        rp = self.replay
+        if rp is None:
+            return
+        rp["t"] += raw
+        if rp["kill"] is not None:                   # fading out
+            rp["kill"] += raw
+            if rp["kill"] >= REPLAY_FADE:
+                self.replay = None
+            return
+        if self.mode == "bag" or self.phase not in ("down", "ko"):   # the broadcast has moved on
+            if rp["clip"] is None:
+                self.replay = None
+            else:
+                rp["kill"] = 0.0
+            return
+        if rp["clip"] is None and rp["t"] >= REPLAY_DELAY:
+            self.build_replay(rp)
+            if rp["clip"] is None:
+                self.replay = None
+                return
+        if rp["clip"] is not None and rp["t"] >= rp["end"]:
+            rp["kill"] = 0.0
+
+    def build_replay(self, rp):
+        """Cut the clip out of the recording and set the camera up for it: round in whichever corner
+        looks over the puncher's shoulder into the face of the man going down."""
+        key = lambda e: e[0]
+        kd = rp["kd"]
+        i = bisect.bisect_left(self.rec, kd - REPLAY_PRE, key=key)
+        j = bisect.bisect_right(self.rec, kd + REPLAY_POST, key=key)
+        clip = self.rec[i:j]
+        if len(clip) < 10:
+            return
+        k = max(0, bisect.bisect_left(clip, kd, key=key) - 1)
+        at = clip[k][1]                              # framed on where they stood when it landed
+        v, h = (at[0], at[1]) if at[0][0] is rp["who"] else (at[1], at[0])
+        line = math.atan2(h[2] - v[2], h[1] - v[1])  # the way he was looking: at the puncher
+        # turn the camera so the victim faces it three-quarters on, the puncher's back in the foreground
+        # off to one side - whichever of the two corners is the smaller swing from the usual camera
+        yaw = min((line - REPLAY_YAW, line - (math.pi - REPLAY_YAW)),
+                  key=lambda y: abs((y + math.pi) % math.tau - math.pi))
+        cx = (at[0][1] + at[1][1]) / 2.0
+        cz = (at[0][2] + at[1][2]) / 2.0
+        t0, dur = clip[0][0], clip[-1][0] - clip[0][0]
+        rp.update(clip=clip, times=[e[0] for e in clip], yaw=yaw, c=(cx, cz), t0=t0, dur=max(dur, 1e-3),
+                  end=REPLAY_DELAY + dur / REPLAY_SPEED + 0.4)
+
+    def rp_squash(self, img, flip=False):
+        """A drawing of him seen from up high: a touch shorter (and mirrored if the camera needs it)."""
+        key = (id(img), flip)
+        hit = self._rp_img.get(key)
+        if hit is None or hit[0] is not img:
+            if len(self._rp_img) > 600:
+                self._rp_img.clear()
+            src = pygame.transform.flip(img, True, False) if flip else img
+            out = pygame.transform.scale(src, (img.get_width(), max(1, int(round(img.get_height() * REPLAY_SQ)))))
+            hit = (img, out)
+            self._rp_img[key] = hit
+        return hit[1]
+
+    def replay_backdrop(self):
+        """Ringside seen from the high camera: dark rows of heads all round the ring."""
+        if self._rp_crowd is None:
+            rnd = random.Random(11)
+            s = pygame.Surface((REPLAY_RW, REPLAY_RH))
+            s.fill((16, 12, 24))
+            for _ in range(1100):
+                x, y = rnd.randrange(REPLAY_RW), rnd.randrange(REPLAY_RH)
+                v = rnd.randint(26, 64)
+                col = (v + rnd.randint(0, 14), v, v + rnd.randint(4, 22))
+                s.fill(col, (x, y, 2, 2))
+                if rnd.random() < 0.05:              # a phone screen
+                    s.fill((150, 170, 210), (x, y, 1, 1))
+            pool = pygame.Surface((170, 70))
+            pool.fill((0, 0, 0))
+            for r in range(10):                      # the lights on the ring spill a little way out
+                k = r / 10.0
+                v = int(5 + 18 * k)
+                pygame.draw.ellipse(pool, (v, v, int(v * 0.9)),
+                                    (int(85 * k), int(35 * k), int(170 * (1 - k)), int(70 * (1 - k))))
+            self._rp_pool = pool
+            self._rp_crowd = s
+        return self._rp_crowd
+
+    def render_replay(self, rp, snaps):
+        RW, RH = REPLAY_RW, REPLAY_RH
+        s = self.replay_backdrop().copy()
+        cx, cz = rp["c"]
+        co, si = math.cos(rp["yaw"]), math.sin(rp["yaw"])
+        ox, oy = RW / 2.0, RH * 0.76
+
+        def proj(x, z):
+            dx, dz = x - cx, z - cz
+            xr, zr = dx * co + dz * si, -dx * si + dz * co
+            return ox + xr, oy + zr * REPLAY_ZK, zr
+
+        if self.arena:
+            top, bottom, edge, skirt, post, pads = ((146, 154, 184), (212, 216, 230), (96, 104, 140),
+                                                    (160, 30, 50), ARENA_POST, ARENA_PADS)
+        else:
+            top, bottom, edge, skirt, post, pads = ((118, 128, 150), (160, 168, 186), (70, 76, 100),
+                                                    (70, 56, 80), (120, 110, 100), ((196, 56, 66), (76, 120, 196)))
+        x0, x1, z0, z1 = MIN_X - 16, STAGE_MAX_X + 16, Z_MIN - 12, Z_MAX + 12
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        apron = [(x0 - 12, z0 - 12), (x1 + 12, z0 - 12), (x1 + 12, z1 + 12), (x0 - 12, z1 + 12)]
+        pygame.draw.polygon(s, darken(skirt, 0.25), [proj(*q)[:2] for q in apron])
+        mat = [proj(*q)[:2] for q in corners]
+        pygame.draw.polygon(s, _mix(top, bottom, 0.45), mat)
+        pygame.draw.polygon(s, edge, mat, 1)
+        s.blit(self._rp_pool, (int(ox) - 85, int(oy) - 40), special_flags=pygame.BLEND_RGB_ADD)
+
+        def ropes(a, b):
+            pa, pb = proj(*a), proj(*b)
+            for h, col in zip((31, 23, 15), RING_ROPE_COLS):
+                hh = h * REPLAY_SQ
+                pygame.draw.line(s, (20, 18, 30), (pa[0], pa[1] - hh + 1), (pb[0], pb[1] - hh + 1), 2)
+                pygame.draw.line(s, col, (pa[0], pa[1] - hh), (pb[0], pb[1] - hh), 1)
+
+        def corner_post(q, n):
+            px, py, _ = proj(*q)
+            h = 35 * REPLAY_SQ
+            pygame.draw.line(s, (20, 18, 30), (px, py), (px, py - h), 4)
+            pygame.draw.line(s, post, (px, py), (px, py - h), 2)
+            s.fill(pads[n % 2], (int(px) - 1, int(py - h + 2), 3, int(h * 0.8)))
+
+        # only the far ropes: the camera is up above the near ones, looking down over them
+        sides = [(corners[n], corners[(n + 1) % 4]) for n in range(4)]
+        depth = lambda a, b: proj((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)[2]
+        for ab in sides:
+            if depth(*ab) < 0:
+                ropes(*ab)
+        for n in range(4):
+            if proj(*corners[n])[2] < 0:
+                corner_post(corners[n], n)
+
+        items = sorted(((proj(snap[1], snap[2]), snap) for snap in snaps), key=lambda t: t[0][2])
+        for (sx, sy, _), (f, _, _, ang, idx, cold) in items:
+            sx, sy = int(round(sx)), int(round(sy))
+            app = ang - rp["yaw"]
+            right = math.cos(app) >= 0
+            if cold:
+                img, dx, dy, fac = cold
+                flip = (1 if right else -1) != fac
+                im = self.rp_squash(img, flip)
+                w = img.get_width()
+                sh = pygame.transform.scale(self.shadow, (w, 8))
+                s.blit(sh, (sx + (-(dx + w) if flip else dx), sy - 5))
+                s.blit(im, (sx + (-(dx + w) if flip else dx), sy + int(round(dy * REPLAY_SQ))))
+                continue
+            deg = math.degrees(math.atan2(math.sin(app), math.cos(app)))
+            v = f.views.get(view_sector(deg)) or f.views["side"]
+            frames = (v[0] if right else v[1]) if isinstance(v, tuple) else v
+            if idx >= len(frames):
+                side = f.views["side"]
+                frames = side[0] if right else side[1]
+            ax = FW - 1 - HIP_X if getattr(frames, "flip", False) else HIP_X
+            feet = int(round(getattr(frames, "feet", SPRITE_FEET) * REPLAY_SQ))
+            s.blit(self.shadow, (sx - 24, sy - 5))
+            s.blit(self.rp_squash(frames[idx]), (sx - ax, sy - feet))
+        return s
+
+    def draw_replay(self, c):
+        """The picture-in-picture: slow motion from the high corner camera, pushing in as it goes."""
+        rp = self.replay
+        if rp is None or rp["clip"] is None:
+            return
+        el = rp["t"] - REPLAY_DELAY
+        a = clamp(el / REPLAY_FADE, 0.0, 1.0)
+        if rp["kill"] is not None:
+            a = min(a, 1.0 - rp["kill"] / REPLAY_FADE)
+        if a <= 0:
+            return
+        prog = clamp(el * REPLAY_SPEED / rp["dur"], 0.0, 1.0)
+        pt = rp["t0"] + prog * rp["dur"]
+        i = max(0, bisect.bisect_right(rp["times"], pt) - 1)
+        s = self.render_replay(rp, rp["clip"][i][1])
+
+        x, y, w, h = REPLAY_RECT
+        ease = prog * prog * (3 - 2 * prog)
+        zoom = 1.0 + REPLAY_ZOOM * ease
+        cw, ch = int(REPLAY_RW / zoom), int(REPLAY_RH / zoom)
+        crop = pygame.Rect(0, 0, cw, ch)
+        crop.center = (REPLAY_RW // 2, int(REPLAY_RH * 0.56))
+        crop.clamp_ip(s.get_rect())
+        img = pygame.transform.smoothscale(s.subsurface(crop), (w, h))
+        since = pt - rp["kd"]
+        if 0.0 <= since < 0.14:                      # the punch lands
+            fl = pygame.Surface((w, h), pygame.SRCALPHA)
+            fl.fill((255, 255, 255, int(150 * (1 - since / 0.14))))
+            img.blit(fl, (0, 0))
+
+        box = pygame.Surface((w + 2, h + 2))
+        box.fill((20, 14, 30))
+        box.blit(img, (1, 1))
+        pygame.draw.rect(box, (226, 228, 244), (1, 1, w, h), 1)
+        tw = self.font_s.size("REPLAY")[0]
+        box.fill((12, 10, 24), (3, 3, tw + 12, 11))
+        box.fill((150, 30, 40), (3, 13, tw + 12, 1))
+        if int(self.clock * 3) % 2 == 0:
+            pygame.draw.circle(box, (255, 60, 60), (8, 8), 2)
+        draw_text(box, self.font_s, "REPLAY", 12, 4, (240, 240, 250))
+        box.set_alpha(int(255 * a))
+        shade = pygame.Surface((w + 2, h + 2), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, int(90 * a)))
+        c.blit(shade, (x + 1, y + 2))
+        c.blit(box, (x - 1, y - 1))
 
     def update_down(self, dt):
         dn = self.dn
@@ -7219,7 +9897,7 @@ class Game:
         self.flash_t = max(0.0, self.flash_t - dt)
 
     # ------------------------------------------------------------ drawing
-    STORY_PHASES = ("scene", "menu", "retire", "yacht", "offers", "camp")
+    STORY_PHASES = ("scene", "menu", "retire", "ending", "offers", "camp")
 
     def draw(self, out):
         c = self.canvas
@@ -7227,6 +9905,18 @@ class Game:
         if self.mode == "shop":
             self.draw_shop(c)
             self.draw_info(c)
+            self.draw_pause(c)
+            out.fill((20, 16, 28))
+            out.blit(c, (0, 0))
+            return
+        if self.mode == "campaign" and self.film is not None and self.scene is self.film \
+                and self.phase in ("scene", "retire", "ending"):
+            img = self.draw_film()                 # the story is drawn big; main() puts it straight on screen
+            if self.hires_out and self.film_active():
+                return
+            c.blit(pygame.transform.scale(img, (VW, VH)), (0, 0))
+            if self.info_open:
+                self.draw_info(c)
             self.draw_pause(c)
             out.fill((20, 16, 28))
             out.blit(c, (0, 0))
@@ -7307,6 +9997,7 @@ class Game:
             self.draw_bag_hud(c)
         else:
             self.draw_spar_hud(c)
+            self.draw_replay(c)
         self.draw_button(c)
         if self.saved_t > 0:
             self.chip(c, "CAREER SAVED", VW // 2, 44, (150, 240, 160), center=True)
@@ -7355,19 +10046,16 @@ class Game:
                     pygame.draw.lines(c, col, False, pts, 2)
 
     def draw_story(self, c):
-        """Between-fights screens: the conversation, the save menu and the two endings."""
+        """Between-fights screens: the conversation, the save menu, the cutscenes and the two endings."""
         ph = self.phase
-        if ph == "yacht":
-            self.yacht.draw(c)
-        else:
+        gold, white, label = (255, 214, 90), (232, 236, 250), (170, 180, 215)
+        sc = None                                 # (the story itself is a Film, drawn big)
+        if True:
             c.blit(self.arena_bg if (self.bout().get("act", 1) > 1 or ph in ("menu", "offers", "camp")) else self.bg,
                    (0, 0))
-            if ph != "menu":
-                self.crowd.draw(c, self.clock * 0.25, 0.0) if False else None
             dim = pygame.Surface((VW, VH), pygame.SRCALPHA)
             dim.fill((8, 6, 18, 222 if ph == "retire" else 206))
             c.blit(dim, (0, 0))
-        gold, white, label = (255, 214, 90), (232, 236, 250), (170, 180, 215)
         if ph == "menu":
             self.draw_menu(c)
             return
@@ -7377,7 +10065,7 @@ class Game:
         if ph == "camp":
             self.draw_camp(c)
             return
-        if ph in ("scene", "retire"):                      # chapter heading
+        if sc and not sc.stage and ph in ("scene", "retire"):        # chapter heading, unstaged
             band = pygame.Surface((VW, 20), pygame.SRCALPHA)
             band.fill((10, 8, 20, 190))
             c.blit(band, (0, 14))
@@ -7389,14 +10077,20 @@ class Game:
                 draw_text(c, self.font_m, "ACT %s" % ("I" * self.bout().get("act", 1)), 10, 18, gold)
                 draw_text(c, self.font_s, "RECORD  %s" % self.record(), VW - 10, 20, label, right=True)
                 draw_text(c, self.font_s, self.bill_line(), VW // 2, 20, white, center=True)
-        if self.scene and not self.scene.done():
-            self.scene.draw(c)
+            if sc.place:
+                text = sc.place[:int(sc.place_t * 30)]
+                w = self.font_s.size(sc.place)[0]
+                c.fill(gold, (VW // 2 - w // 2 - 12, 43, 6, 1))
+                c.fill(gold, (VW // 2 + w // 2 + 6, 43, 6, 1))
+                draw_text(c, self.font_s, text, VW // 2 - w // 2, 39, (214, 206, 236))
+        if sc and not sc.done():
+            sc.draw(c)
             return
         if ph == "retire":
             self.end_card(c, "CAREER OVER", (255, 120, 110),
                           "FINAL RECORD  %s   -   %d BY KNOCKOUT" % (self.record(), self.kos),
                           "ENTER  BACK TO THE GYM")
-        elif ph == "yacht":
+        elif ph == "ending":
             sub = "UNDEFEATED  %s" % self.record() if self.losses == 0 else "RECORD  %s" % self.record()
             self.end_card(c, "LIGHTWEIGHT CHAMPION OF THE WORLD", gold,
                           "%s   -   %d BY KNOCKOUT" % (sub, self.kos), "ENTER  BACK TO THE GYM")
@@ -7497,18 +10191,23 @@ class Game:
             o = FIGHTERS[key]
             draw_text(c, self.font_s, "NEXT: %s  -  %s" % (o["short"], STYLES[o["fstyle"]]["name"]), VW // 2, 37,
                       o["color"], center=True)
+        armed = self.camp_armed
         for k, (name, stat, note) in enumerate(CAMP):
             r = pygame.Rect(26, 47 + k * 23, VW - 52, 21)
             on = k == self.camp_i
             lvl = self.boosts[stat]
             plate = pygame.Surface(r.size, pygame.SRCALPHA)
-            plate.fill((30, 24, 50, 245) if on else (14, 12, 26, 215))
+            plate.fill((58, 40, 20, 250) if on and armed else (30, 24, 50, 245) if on else (14, 12, 26, 215))
             c.blit(plate, r.topleft)
             pygame.draw.rect(c, gold if on else (74, 66, 96), r, 1)
+            if on and armed and int(self.clock * 4) % 2 == 0:
+                pygame.draw.rect(c, (255, 244, 190), r.inflate(2, 2), 1)
             draw_text(c, self.font_s, name, r.x + 8, r.y + 2, gold if on else white)
             draw_text(c, self.font_s, note, r.x + 8, r.y + 11, label)
             for p in range(CAMP_MAX):
                 col = (150, 240, 160) if p < lvl else (50, 46, 70)
+                if on and armed and p == lvl and int(self.clock * 4) % 2 == 0:
+                    col = gold                                  # the pip this camp would fill
                 c.fill(col, (r.right - 8 - (CAMP_MAX - p) * 7, r.y + 6, 5, 7))
             if lvl >= CAMP_MAX:
                 draw_text(c, self.font_s, "MAXED", r.right - 50, r.y + 2, (120, 130, 160), right=True)
@@ -7516,8 +10215,12 @@ class Game:
             tip = STYLES[FIGHTERS[key]["fstyle"]]["tip"]
             for k, line in enumerate(wrap(self.font_s, "DOC:  " + tip, VW - 20)[:2]):
                 draw_text(c, self.font_s, line, VW // 2, 140 + k * 10, white, center=True)
-        draw_text(c, self.font_s, "ENTER  START CAMP      S  SAVE",
-                  VW // 2 + 30, VH - 12, gold, center=True)
+        if armed:
+            draw_text(c, self.font_s, "ENTER AGAIN TO CONFIRM      ARROWS  CHANGE",
+                      VW // 2 + 30, VH - 12, (255, 244, 190), center=True)
+        else:
+            draw_text(c, self.font_s, "ENTER  PICK      S  SAVE",
+                      VW // 2 + 30, VH - 12, gold, center=True)
 
     def draw_sweep(self, c):
         """Two search lights sweeping the crowd before the fight and during the celebrations."""
@@ -7582,22 +10285,23 @@ class Game:
             font = self.font_huge if k >= 1 else self.font_xl
             col = (255, 90, 80) if n >= 8 and not dn["up"] else gold
             draw_text(c, font, str(n), VW // 2, 46 if k >= 1 else 50, col, center=True)
+        mx = VW // 2 - 58 if self.replay_shown() else VW // 2    # out from under the replay box
         if d is self.player and not dn["up"]:
             if d.rising_t >= 0:
-                draw_text(c, self.font_m, "GETTING UP...", VW // 2, 78, (150, 240, 160), center=True)
+                draw_text(c, self.font_m, "GETTING UP...", mx, 78, (150, 240, 160), center=True)
             else:
                 blink = int(self.clock * 6) % 2 == 0
-                draw_text(c, self.font_m, "MASH  A  S  D  F  TO GET UP!", VW // 2, 78, gold if blink else white,
+                draw_text(c, self.font_m, "MASH  A  S  D  F  TO GET UP!", mx, 78, gold if blink else white,
                           center=True)
                 w = 110
-                x = VW // 2 - w // 2
+                x = mx - w // 2
                 pygame.draw.rect(c, (20, 14, 30), (x - 1, 91, w + 2, 7))
                 c.fill((52, 40, 62), (x, 92, w, 5))
                 f = clamp(self.mash / self.mash_need, 0.0, 1.0)
                 c.fill((120, 230, 140) if n >= 2 or f < 1 else (240, 210, 70), (x, 92, int(w * f), 5))
                 c.fill((200, 255, 210), (x, 92, int(w * f), 1))
         elif dn["up"] and n < STANDING_COUNT:
-            draw_text(c, self.font_s, "STANDING EIGHT COUNT", VW // 2, 78, white, center=True)
+            draw_text(c, self.font_s, "STANDING EIGHT COUNT", mx, 78, white, center=True)
 
     def chip(self, c, text, x, y, col, center=False, right=False):
         """Small label on its own dark plate, so warnings stay readable over the crowd."""
@@ -7941,8 +10645,9 @@ class Game:
                     draw_text(c, self.font_s, "GOING TO THE JUDGES' SCORECARDS...", VW // 2, 82, white, center=True)
             elif self.phase_t > 0.25:
                 pulse = (255, 90, 80) if int(self.clock * 6) % 2 else (255, 200, 90)
-                draw_text(c, self.font_huge, self.METHOD_TEXT[self.method], VW // 2, 50, pulse, center=True)
-                draw_text(c, self.font_s, self.METHOD_SUB[self.method], VW // 2, 80, white, center=True)
+                mx = VW // 2 - 58 if self.replay_shown() else VW // 2
+                draw_text(c, self.font_huge, self.METHOD_TEXT[self.method], mx, 50, pulse, center=True)
+                draw_text(c, self.font_s, self.METHOD_SUB[self.method], mx, 80, white, center=True)
         elif self.phase == "walkin":
             self.draw_name_card(c)
         elif self.phase == "victory":
@@ -8039,6 +10744,20 @@ class Game:
 
 
 # ============================================================ window / main loop
+def present_film(screen, img):
+    """The story, at the window's own resolution (not the ring's 320 x 180 blown up)."""
+    sw, sh = screen.get_size()
+    s = min(sw / float(CW), sh / float(CH))
+    if s >= 2:
+        s = int(s)                                # whole pixels when the window allows it
+    w, h = max(1, int(CW * s)), max(1, int(CH * s))
+    screen.fill((0, 0, 0))
+    screen.blit(pygame.transform.scale(img, (w, h)), ((sw - w) // 2, (sh - h) // 2))
+    pygame.display.flip()
+    k = max(1, w // VW)
+    return k, (sw - VW * k) // 2, (sh - VH * k) // 2
+
+
 def present(screen, canvas):
     sw, sh = screen.get_size()
     s = max(1, min(sw // VW, sh // VH))
@@ -8137,9 +10856,12 @@ def handle_key(game, key):
         elif key == pygame.K_F11:
             pygame.display.toggle_fullscreen()
         return True
-    story = game.mode == "campaign" and game.phase in ("victory", "defeat", "scene", "menu", "offers", "camp",
-                                                       "retire", "yacht")
-    if key == pygame.K_s and game.mode == "campaign" and game.phase in ("victory", "defeat", "scene", "offers", "camp"):
+    story = game.mode == "campaign" and game.phase in ("victory", "defeat", "scene", "menu", "offers",
+                                                       "camp", "retire", "ending")
+    if key == pygame.K_s and game.mode == "campaign" and game.phase in ("scene", "retire", "ending") and game.film:
+        game.skip_story()                         # S in a story: skip to the next decision
+        return True
+    if key == pygame.K_s and game.mode == "campaign" and game.phase in ("victory", "defeat", "offers", "camp"):
         game.save_and_quit()
         return True
     if game.mode == "campaign" and key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
@@ -8219,8 +10941,9 @@ def main():
             elif e.type == pygame.KEYDOWN:
                 running = handle_key(game, e.key) and running
         game.update(dt, *held_input(pygame.key.get_pressed()))
+        game.hires_out = True
         game.draw(canvas)
-        view = present(screen, canvas)
+        view = present_film(screen, game.cine) if game.film_active() else present(screen, canvas)
     pygame.quit()
 
 
