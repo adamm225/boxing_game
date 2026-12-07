@@ -291,6 +291,10 @@ REPLAY_RECT = (189, 56, 124, 70)     # where the box sits on screen (x, y, w, h)
 REPLAY_RW, REPLAY_RH = 200, 113      # it is drawn at full size, then shrunk into the box
 REPLAY_ZOOM = 0.14           # the camera pushes in this much over the replay
 REPLAY_FADE = 0.22
+REPLAY_HOLD = 0.16           # the moment it lands, held (the fight froze there too; the recording skips the freeze)
+REPLAY_TOUCH = 3             # how far (replay pixels) the glove sinks into him on the frame it lands
+REPLAY_STEP = 0.32           # (clip seconds before it lands that the puncher steps the rest of the way in)
+REPLAY_STAND = 0.45          # (how much of the closing up they stand with all along; he steps in with the rest)
 # ============================================================ clinch and ropes
 CLINCH_RANGE = 14            # how far past touching distance you can reach to tie him up
 CLINCH_TIME = 1.25           # seconds before the referee pulls you apart
@@ -2783,7 +2787,8 @@ class Scene:
 # with painted people: a skeleton in a pose, flesh and cloth built round it as smooth shapes, then
 # lit (a key light, a rim light, the soft shadow each part drops on what is behind it). Kept once made.
 CW, CH = 640, 360                        # the story's own resolution: twice the ring's, shown 2x with hard pixels
-CINE_PIX = 2                             # ...but drawn in 2x2 blocks: an 8-bit grid, the same pixel size as the ring
+CINE_PIX = 1                             # (2 puts it all on a chunky 2x2 8-bit grid with a few colours a shot - it read as goofy)
+CINE_CEL = True                          # clean cel shading on the people: one shadow, one lit edge, no dither
 SS = 1                                   # (no smoothing: hard pixel edges, like the sprites)
 CINE_OUTLINE = (24, 14, 34)              # the sprites' outline colour, round every part of everybody
 CINE_BULK = 1.62                         # 16-bit boxing-game build: a barrel chest, a thick neck, broad shoulders...
@@ -2937,20 +2942,57 @@ CINE_POSES = {
     "guard": mkpose(neck=(2, -82.5), head=(4.5, -90.5), chest=(2.4, -73.5), waist=(1, -61), pelvis=(0, -51.5),
                   sh=(0.6, -79.5), el=(2.5, -66.5), wr=(9.5, -77), hd=(12, -80.5), fist=True,
                   f_sh=(1.8, -80), f_el=(5.5, -66), f_wr=(13.5, -72.5), f_hd=(16.5, -75), f_fist=True, **GUARD_LEGS),
-    "jab": mkpose(neck=(3.5, -82), head=(6, -90), chest=(3.6, -73), waist=(1.6, -61), pelvis=(0, -51.5),
-                sh=(1.2, -79.5), el=(3.8, -67), wr=(10, -77.5), hd=(12.5, -81), fist=True,
-                f_sh=(4, -80), f_el=(15, -79), f_wr=(26, -80), f_hd=(29.5, -80.5), f_fist=True,
-                hip=(-0.5, -51.5), kn=(-4.5, -27), an=(-10.5, -4), toe=(-2.2, 0),
-                f_hip=(0.8, -51.5), f_kn=(8.5, -28), f_an=(10, -4), f_toe=(18.6, 0)),
-    "cross": mkpose(neck=(4.2, -82), head=(6.8, -90), chest=(4.2, -73), waist=(1.8, -61), pelvis=(0, -51.5),
-                    sh=(3.0, -80), el=(18, -79), wr=(34, -80.5), hd=(39, -81), fist=True,
-                    f_sh=(2.0, -80), f_el=(5.0, -67), f_wr=(11.5, -75), f_hd=(14, -78), f_fist=True, **GUARD_LEGS),
-    "hook": mkpose(neck=(3.2, -82), head=(5.5, -90), chest=(3.4, -73), waist=(1.4, -61), pelvis=(0, -51.5),
-                 sh=(2.0, -79.5), el=(10, -79), wr=(20, -80), hd=(22, -84), fist=True,
-                 f_sh=(2.4, -80), f_el=(5.5, -66), f_wr=(12.5, -72.5), f_hd=(15.5, -75.5), f_fist=True, **GUARD_LEGS),
-    "hit": mkpose(neck=(-2.6, -82.5), head=(-6, -89.5), tilt=-0.5, chest=(-1.4, -74), waist=(-0.6, -61), pelvis=(0, -51.5),
-                sh=(-2.5, -79.5), el=(-6, -67), wr=(-2, -58), hd=(0.5, -54.5), fist=True,
-                f_sh=(-1.5, -80), f_el=(3, -69), f_wr=(10, -73), f_hd=(13, -74), f_fist=True, **GUARD_LEGS),
+    # (the punches: the weight goes onto the front foot, the shoulders turn into it, the back heel comes up,
+    #  the other hand stays home by the chin - and every one has a wind-up and a way back, so they can move)
+    "guard_dip": mkpose(neck=(2.2, -81.5), head=(4.7, -89.5), chest=(2.5, -72.8), waist=(1, -60.4), pelvis=(0, -50.6),
+                      sh=(0.6, -78.8), el=(2.5, -65.6), wr=(9.5, -76.2), hd=(12, -79.6), fist=True,
+                      f_sh=(1.8, -79.3), f_el=(5.8, -65.2), f_wr=(14, -71.6), f_hd=(17, -74.2), f_fist=True,
+                      hip=(-0.6, -50.6), kn=(-4.4, -26.4), an=(-9, -4), toe=(-0.6, 0),
+                      f_hip=(0.8, -50.6), f_kn=(8, -27.4), f_an=(9, -4), f_toe=(17.8, 0)),
+    "jab": mkpose(neck=(4.6, -81.6), head=(7.2, -89.6), chest=(4.2, -72.8), waist=(1.8, -60.8), pelvis=(0.6, -51.2),
+                sh=(1.6, -79.4), el=(4.2, -66.8), wr=(10, -77.5), hd=(12.5, -81), fist=True,
+                f_sh=(5.2, -80), f_el=(16.5, -84), f_wr=(28.5, -86.5), f_hd=(33, -87.2), f_fist=True,
+                hip=(0, -51.2), kn=(-3.6, -27), an=(-10, -4), toe=(-1.6, 0),
+                f_hip=(1.4, -51.2), f_kn=(9.5, -28), f_an=(11, -4), f_toe=(19.6, 0)),
+    "cross_load": mkpose(neck=(0.8, -81.4), head=(3.0, -89.4), tilt=0.06, chest=(1.2, -72.8), waist=(0.4, -60.6), pelvis=(-0.6, -50.8),
+                       sh=(-1.4, -79), el=(0.2, -65.6), wr=(7.5, -75.2), hd=(10, -78.8), fist=True,
+                       f_sh=(1.8, -79.6), f_el=(7, -67), f_wr=(16.5, -75), f_hd=(19.5, -77.4), f_fist=True,
+                       hip=(-1.2, -50.8), kn=(-5, -26.6), an=(-9, -4), toe=(-0.6, 0),
+                       f_hip=(0.2, -50.8), f_kn=(7.6, -27.4), f_an=(9, -4), f_toe=(17.8, 0)),
+    "cross": mkpose(neck=(7.4, -81), head=(10, -89), tilt=0.1, chest=(6.2, -72.4), waist=(3, -60.4), pelvis=(1.6, -50.8),
+                    sh=(6.4, -79.6), el=(21, -83.6), wr=(36, -86), hd=(41, -86.6), fist=True,
+                    f_sh=(5, -80), f_el=(6.5, -68), f_wr=(11.5, -78), f_hd=(13.5, -82), f_fist=True,
+                    hip=(1.0, -50.8), kn=(-1.2, -27.5), an=(-7.4, -7.5), toe=(-1.0, 0),
+                    f_hip=(2.2, -50.8), f_kn=(11, -29), f_an=(10.6, -4), f_toe=(19.4, 0)),
+    "hook_load": mkpose(neck=(1.6, -81.4), head=(3.8, -89.4), chest=(1.8, -72.8), waist=(0.6, -60.6), pelvis=(0, -50.8),
+                      sh=(0.4, -79), el=(0.5, -70), wr=(7, -78.5), hd=(9.5, -81.5), fist=True,
+                      f_sh=(2.6, -79.6), f_el=(6, -65.6), f_wr=(13.5, -72), f_hd=(16.5, -74.8), f_fist=True,
+                      hip=(-0.6, -50.8), kn=(-4.6, -26.6), an=(-9, -4), toe=(-0.6, 0),
+                      f_hip=(0.8, -50.8), f_kn=(8, -27.4), f_an=(9, -4), f_toe=(17.8, 0)),
+    "hook_mid": mkpose(neck=(3.6, -81.4), head=(6, -89.4), chest=(3.6, -72.6), waist=(1.6, -60.6), pelvis=(0.6, -50.8),
+                     sh=(3, -79.6), el=(9, -82.5), wr=(16.5, -85.5), hd=(19.5, -86.5), fist=True,
+                     f_sh=(3.4, -79.8), f_el=(6, -67), f_wr=(12.5, -76), f_hd=(15, -79), f_fist=True,
+                     hip=(0.2, -50.8), kn=(-3, -27), an=(-8.6, -5.5), toe=(-0.8, 0),
+                     f_hip=(1.4, -50.8), f_kn=(9.5, -28.4), f_an=(10, -4), f_toe=(18.6, 0)),
+    "hook": mkpose(neck=(5.6, -81.2), head=(8, -89.2), tilt=0.12, chest=(5, -72.4), waist=(2.4, -60.4), pelvis=(1.2, -50.8),
+                 sh=(5.4, -79.6), el=(15.5, -85.5), wr=(23.5, -86.5), hd=(26, -89), fist=True,
+                 f_sh=(4.2, -80), f_el=(6, -68), f_wr=(11.5, -78), f_hd=(13.5, -82), f_fist=True,
+                 hip=(0.8, -50.8), kn=(-1.6, -27.4), an=(-7.6, -7), toe=(-1.0, 0),
+                 f_hip=(2, -50.8), f_kn=(10.6, -28.8), f_an=(10.4, -4), f_toe=(19.2, 0)),
+    # (taking one: the head goes first, the body after it, then the legs go)
+    "hit_snap": mkpose(neck=(0.4, -82.6), head=(-2.6, -90), tilt=-0.42, chest=(1.2, -73.6), waist=(0.6, -61), pelvis=(0, -51.5),
+                     sh=(0.2, -79.6), el=(1.5, -67.5), wr=(8, -78.5), hd=(10, -82.5), fist=True,
+                     f_sh=(1.2, -80), f_el=(5.5, -68), f_wr=(14.5, -75.5), f_hd=(17.5, -78.5), f_fist=True, **GUARD_LEGS),
+    "hit": mkpose(neck=(-3.4, -82), head=(-7.4, -88.6), tilt=-0.62, chest=(-2, -73.6), waist=(-0.8, -61), pelvis=(0, -51.2),
+                sh=(-3, -79.4), el=(-7.5, -69), wr=(-5, -59), hd=(-3.4, -55.5), fist=True,
+                f_sh=(-2, -79.8), f_el=(3.4, -67), f_wr=(9.5, -57.5), f_hd=(11.5, -53.5), f_fist=True,
+                hip=(-0.6, -51.2), kn=(-6.4, -27), an=(-12, -4), toe=(-3.4, 0),
+                f_hip=(0.8, -51.2), f_kn=(6, -28.4), f_an=(8, -5.5), f_toe=(16, -1.5)),
+    "stagger": mkpose(neck=(-3.6, -77.5), head=(-6, -85.6), tilt=-0.3, chest=(-2.6, -69), waist=(-1.8, -56.8), pelvis=(-1.6, -46.6),
+                    sh=(-3.4, -75), el=(-5.4, -60), wr=(-2.4, -47), hd=(-1, -41.5), fist=True,
+                    f_sh=(-2.4, -75.4), f_el=(0.6, -60.4), f_wr=(4, -47.6), f_hd=(5.4, -42), f_fist=True,
+                    hip=(-2.2, -46.6), kn=(-5, -24), an=(-12.5, -4), toe=(-4, 0),
+                    f_hip=(-0.8, -46.6), f_kn=(5, -24.6), f_an=(6, -4), f_toe=(14.6, 0)),
     "arms_up": mkpose(el=(-15, -98), wr=(-27, -116), hd=(-30, -122), fist=True, f_el=(15, -98), f_wr=(26, -117),
                     f_hd=(29, -123), f_fist=True, head=(1.9, -93), tilt=-0.18),        # a V, clear of his face
     "sit": mkpose(neck=(3, -60), head=(5, -68.5), chest=(2.6, -51), waist=(1, -38.5), pelvis=(0, -28.5),
@@ -2982,6 +3024,48 @@ CINE_POSES = {
                    f_el=(1.6, -64.6), f_wr=(3.6, -49.6), f_hd=(4.6, -43), hip=(-0.4, -52.6), kn=(2.6, -28.4), an=(-0.6, -4.4), toe=(8.4, 0),
                    f_hip=(0.6, -52.6), f_kn=(3.0, -33), f_an=(-3.0, -13), f_toe=(5, -10)),
 }
+
+
+PUNCH_POSES = ("jab", "cross", "hook")
+CINE_HITSTOP = 0.07          # on contact the action holds this long (the fight freezes on a big one too)
+
+
+def blend_pose(a, b, u):
+    """a pose u of the way from pose a to pose b: every joint slid, the head's tilt turned"""
+    pa, pb = CINE_POSES[a], CINE_POSES[b]
+    out = {}
+    for k, va in pa.items():
+        vb = pb.get(k, va)
+        if isinstance(va, bool) or isinstance(vb, bool):
+            out[k] = va if u < 0.5 else vb
+        elif isinstance(va, tuple):
+            out[k] = (va[0] + (vb[0] - va[0]) * u, va[1] + (vb[1] - va[1]) * u)
+        else:
+            out[k] = va + (vb - va) * u
+    return out
+
+
+def tween_pose(a, b, u):
+    """the name of the in-between drawing u of the way from a to b (made the first time it's asked for)"""
+    if u <= 0.0 or a == b:
+        return a
+    if u >= 1.0:
+        return b
+    name = "%s>%s@%.3f" % (a, b, u)
+    if name not in CINE_POSES:
+        CINE_POSES[name] = blend_pose(a, b, u)
+    return name
+
+
+def _ease(u, kind):
+    u = max(0.0, min(1.0, u))
+    if kind == "in":                 # speeding up all the way: a punch is fastest when it lands
+        return u * u
+    if kind == "out":                # fast away, settling: a head snapping back, a hand coming home
+        return 1.0 - (1.0 - u) * (1.0 - u)
+    if kind == "hold":
+        return 0.0
+    return u * u * (3.0 - 2.0 * u)
 
 
 def _ik(a, b, l1, l2, bend):
@@ -3179,7 +3263,7 @@ CINE_OUTFITS = {
                     trousers=(40, 40, 46), shoes=(22, 20, 22)),
 }
 
-HEAD_U = 19.0      # head height, units: big and square, the way 16-bit fighters' heads were
+HEAD_U = 16.0      # head height, units: a touch big, the way 16-bit fighters' heads were (19 looked like bobbleheads)
 
 
 def head_shape(face):
@@ -3906,7 +3990,7 @@ def light_layer(s, light, key, amb, rim, scale, dim=1.0):
     white = (255, 255, 255, 255)
     shade = tuple(int(c * 0.58 + 44) for c in _mixc(amb, (255, 255, 255), 0.5))      # cool, a little purple
     deep = tuple(int(c * 0.78) for c in shade)
-    if CINE_PIX > 1:                                             # 8-bit: one hard shadow and a lit edge, that's all
+    if CINE_CEL or CINE_PIX > 1:                                 # one hard shadow and a lit edge, that's all
         out.blit(sh1.to_surface(setcolor=shade + (255,), unsetcolor=white), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
         lit = _band(m, (-lx, -ly))
         warm = _mixc(key, (255, 236, 190), 0.4)
@@ -4021,11 +4105,11 @@ _GLOW = {}
 
 
 def vgrad(s, rect, stops, steps=14):
-    """vertical gradient through (t, colour) stops - in bands, the way old pixel art does it"""
+    """vertical gradient through (t, colour) stops - smooth (in bands, the way old pixel art does it, on the 8-bit grid)"""
     x, y, w, h = rect
     for i in range(h):
         t = i / max(1, h - 1)
-        if steps:
+        if steps and CINE_PIX > 1:
             t = round(t * steps) / float(steps)
         for k in range(len(stops) - 1):
             if stops[k][0] <= t <= stops[k + 1][0]:
@@ -4045,7 +4129,8 @@ def glow(r, col, k=1.0, fall=2.0):
             for x in range(n):
                 d = math.hypot(x - n / 2 + 0.5, y - n / 2 + 0.5) / (n / 2)
                 v = max(0.0, 1.0 - d) ** fall * k
-                v = round(v * 6) / 6.0                   # rings, not a smooth fade
+                if CINE_PIX > 1:
+                    v = round(v * 6) / 6.0               # rings, not a smooth fade (on the 8-bit grid)
                 base.set_at((x, y), tuple(min(255, int(c * v)) for c in col))
         _GLOW[key] = pygame.transform.smoothscale(base, (max(2, int(r * 2)), max(2, int(r * 2))))
     return _GLOW[key]
@@ -4315,7 +4400,7 @@ def set_gym(v):
     for k in range(4):
         pygame.draw.line(s, (190, 196, 186), (1200, 324 + k * 26), (1200 + rnd.randint(80, 160), 324 + k * 26), 3)
     s.fill((46, 34, 30), (0, 30, SET_W, 26))
-    for bx in (720, 2000):                               # bags
+    for bx in ((2000,) if v == "bag" else (720, 2000)):   # bags ("bag": the left one is hung in the shot, to be hit)
         pygame.draw.line(s, (70, 66, 64), (bx, 56), (bx, 470), 5)
         pygame.draw.rect(s, (120, 30, 34) if not dark else (60, 18, 22), (bx - 46, 470, 92, 272), border_radius=26)
         pygame.draw.rect(s, (150, 50, 50) if not dark else (80, 30, 30), (bx - 30, 482, 18, 242), border_radius=8)
@@ -4757,6 +4842,13 @@ class Shot:
         cast = spec["cast"]
         self.cx = spec.get("x", sum(a["x"] for a in cast) / len(cast) if cast else 0.0)
         self.pan = spec.get("pan", 0.0)
+        self.anim = {}
+        moving = any("act" in a for a in cast)
+        self.stop = CINE_HITSTOP if moving else 0.0
+        akeys = sorted(h[0] for h in spec.get("hits", ()))
+        self.real = lambda ta: ta + self.stop * sum(1 for h in akeys if h < ta - 1e-6)   # (motion time -> clock time)
+        self.hits = [(self.real(h), kind) for h, kind in spec.get("hits", ())]
+        self.sfx = [(self.real(tt), nm) for tt, nm in spec.get("sfx", ())]
         self.ready = False
         self.queued = False
         self.t = 0.0
@@ -4827,6 +4919,15 @@ class Shot:
         self.portraits = {}
         for a in self.spec["cast"]:
             poses = a["pose"] if isinstance(a["pose"], list) else [a["pose"]]
+            if "act" in a:                      # keyed motion: [(t, pose, step forward, ease into it)], in-betweens painted
+                keys = [(k[0], k[1], k[2] if len(k) > 2 else 0.0, k[3] if len(k) > 3 else "io") for k in a["act"]]
+                segs, poses = [], []
+                for (t0, p0, d0, _), (t1, p1, d1, ease) in zip(keys, keys[1:]):
+                    n = 0 if p0 == p1 else max(2, min(7, int(round((t1 - t0) * 26))))
+                    names = [p0] if n == 0 else [tween_pose(p0, p1, j / float(n)) for j in range(n + 1)]
+                    segs.append((t0, t1, names, d0, d1, ease))
+                    poses += [nm for nm in names if nm not in poses]
+                self.anim[id(a)] = (keys, segs, poses)
             depth = a.get("depth", 1.0)
             h = z * 100 * depth * CINE_LOOKS.get(self.film.who_is(a["who"]), {}).get("tall", 1.0)
             yb = 4 if depth < 1 else min(4, int(ybot - a.get("y", 0.0) + 6))
@@ -4868,9 +4969,29 @@ class Shot:
             self.palette = palette_from(frames)
         self.ready = True
 
+    def motion_t(self, t):
+        """the shot's clock with the hit-stops taken out: what the keyed motion runs on"""
+        return t - sum(min(max(0.0, t - h), self.stop) for h, _ in self.hits)
+
+    def act_at(self, a, t):
+        """a keyed actor at clock time t -> (pose name, how far he's stepped forward)"""
+        keys, segs, poses = self.anim[id(a)]
+        tm = self.motion_t(t)
+        if a.get("loop"):
+            tm %= keys[-1][0]
+        if tm <= keys[0][0]:
+            return keys[0][1], keys[0][2]
+        for t0, t1, names, d0, d1, ease in segs:
+            if tm < t1:
+                u = _ease((tm - t0) / max(1e-6, t1 - t0), ease)
+                return names[int(round(u * (len(names) - 1)))], d0 + (d1 - d0) * u
+        return keys[-1][1], keys[-1][2]
+
     def actor_x(self, a, t):
         """where he is: walking at dx until he reaches his mark (stop), then standing there -> (x, stopped)"""
         x = a["x"] + a.get("dx", 0.0) * t
+        if id(a) in self.anim:
+            x += self.act_at(a, t)[1] * a.get("face", 1)
         if "stop" in a:
             if (a.get("dx", 0) > 0 and x >= a["stop"]) or (a.get("dx", 0) < 0 and x <= a["stop"]):
                 return a["stop"], True
@@ -4898,6 +5019,8 @@ class Shot:
         self._par = par
         c.blit(self.bg, (int(-self.bg_margin - par), 0))
         self.film.fx_back(c, self, t)
+        if self.spec.get("bag") is not None:
+            self.draw_bag(c, t)
         order = sorted(self.figs, key=lambda af: af[0].get("depth", 1.0))
         emap = self.film.expr_map() if hasattr(self.film, "expr_map") else {}
         for a, figs, who, still, efigs in order:
@@ -4915,11 +5038,85 @@ class Shot:
                     fig = ef[1]
                 elif ef[0] is not None and len(figs) == 1:
                     fig = ef[0]
+            if id(a) in self.anim:
+                fig = figs[self.anim[id(a)][2].index(self.act_at(a, t)[0])]
             sx, sy = self.actor_screen(a, t)
             blink = (t + a["x"] * 0.37) % 4.1 < 0.13
             fig.draw(c, int(sx), int(sy), mouth=(mouth and who == speaker), blink=blink)
         if self.fg:
             c.blit(self.fg, (int(-self.bg_margin - round(par * 1.25 / CINE_PIX) * CINE_PIX), 0))
+        for h, kind in self.hits:
+            if 0.0 <= t - h < 0.2:
+                p = self.contact(h)
+                if p is not None:
+                    self.draw_burst(c, p, (t - h) / 0.2, kind == "big")
+
+    def fist_at(self, a, t):
+        """the leading fist of a keyed actor at clock time t, on screen (or None if he's not punching)"""
+        name = self.act_at(a, t)[0]
+        base = name.split(">")[-1].split("@")[0]
+        if base not in PUNCH_POSES:
+            return None
+        q = heroic(CINE_POSES[name])
+        hd = max((q["hd"], q["f_hd"]), key=lambda p: p[0])
+        h = self.z * 100 * a.get("depth", 1.0) * CINE_LOOKS.get(self.film.who_is(a["who"]), {}).get("tall", 1.0)
+        sx, sy = self.actor_screen(a, t)
+        return (sx + a.get("face", 1) * (hd[0] + 3.0) * h / 100.0, sy + hd[1] * h / 100.0)
+
+    def contact(self, h):
+        for a in self.spec["cast"]:
+            if id(a) in self.anim:
+                p = self.fist_at(a, h)
+                if p is not None:
+                    return p
+        return None
+
+    def draw_burst(self, c, p, u, big):
+        """the moment it lands: a ring going out and a few hard streaks, gone in a fifth of a second"""
+        k = self.z * (1.0 if big else 0.7)
+        x, y = p
+        a = int(255 * (1.0 - u) ** 1.5)
+        lay = pygame.Surface((CW, CH), pygame.SRCALPHA)
+        r = int(k * (3.0 + 9.0 * u))
+        pygame.draw.circle(lay, (255, 250, 230, a), (int(x), int(y)), max(2, r), max(1, int(k * 1.2 * (1.0 - u)) + 1))
+        for i in range(7 if big else 5):
+            ang = i * 2.0 * math.pi / (7 if big else 5) + 0.4
+            r0, r1 = k * (2.0 + 7.0 * u), k * (5.5 + (13.0 if big else 8.0) * u ** 0.6)
+            pygame.draw.line(lay, (255, 255, 255, a), (int(x + math.cos(ang) * r0), int(y + math.sin(ang) * r0)),
+                             (int(x + math.cos(ang) * r1), int(y + math.sin(ang) * r1)), max(1, int(k * 0.7)))
+        if u < 0.35:
+            pygame.draw.circle(lay, (255, 255, 255, int(220 * (1 - u / 0.35))), (int(x), int(y)), max(2, int(k * 2.6)))
+        c.blit(lay, (0, 0))
+
+    def draw_bag(self, c, t):
+        """the heavy bag (the set's left one, hung here instead) - it swings off every punch that lands"""
+        if getattr(self, "_bag", None) is None:
+            k = self.k
+            dark = self.var == "night"
+            raw = pygame.Surface((96, 690), pygame.SRCALPHA)
+            pygame.draw.line(raw, (70, 66, 64), (48, 0), (48, 414), 5)
+            pygame.draw.rect(raw, (120, 30, 34) if not dark else (60, 18, 22), (2, 414, 92, 272), border_radius=26)
+            pygame.draw.rect(raw, (150, 50, 50) if not dark else (80, 30, 30), (18, 426, 18, 242), border_radius=8)
+            pygame.draw.rect(raw, (40, 20, 20), (2, 450, 92, 10))
+            pygame.draw.rect(raw, (40, 20, 20), (2, 644, 92, 10))
+            img = pygame.transform.smoothscale(raw, (max(2, int(96 * k)), max(2, int(690 * k))))
+            if self.spec.get("dark"):
+                img.fill((self.spec["dark"],) * 3 + (255,), special_flags=pygame.BLEND_RGBA_MULT)
+            self._bag = img
+        img = self._bag
+        ang = 0.0
+        for h, kind in self.hits:
+            if t > h:
+                dt = t - h
+                ang += (6.0 if kind == "big" else 3.2) * math.exp(-dt * 2.2) * math.sin(dt * 6.5)
+        bx = self.spec["bag"]
+        px, py = self.set_to_screen((1200 + bx * SET_U, 56), t)
+        rot = pygame.transform.rotate(img, ang)
+        # (turned about the top of the chain: where the middle of the picture lands after the turn)
+        hh = img.get_height() / 2.0
+        a = math.radians(ang)
+        cx, cy = px + math.sin(a) * hh, py + math.cos(a) * hh
+        c.blit(rot, (int(cx - rot.get_width() / 2), int(cy - rot.get_height() / 2)))
 
     def set_to_screen(self, p, t):
         par = (self.cam_x(t) - self.cam_x(0.0)) * self.z
@@ -5335,11 +5532,13 @@ def front_head(who, fit_name, expr=None, mouth=0, blink=False, turn=0.0):
             line(gl, [(ecx - ew, -0.24), (ecx + ew, -0.24), (ecx + ew, 0.2), (ecx - ew, 0.2), (ecx - ew, -0.24)], 0.05)
         line(gl, [(fxc - 0.15, -0.1), (fxc + 0.15, -0.1)], 0.05)
     # --- down to the grid: one flat colour per pixel, a solid outline round it all
-    small = pygame.transform.scale(s.subsurface((K // 2, K // 2, W - K // 2, H - K // 2)), (FRONT_W, FRONT_H))   # (sampled at each pixel's middle)
+    R = 2 if CINE_PIX <= 1 else 1                  # (on the fine grid: the full detail, not doubled pixels)
+    q = K // R
+    small = pygame.transform.scale(s.subsurface((q // 2, q // 2, W - q // 2, H - q // 2)), (FRONT_W * R, FRONT_H * R))   # (sampled at each pixel's middle)
     m = pygame.mask.from_surface(small, 110)
     flat = m.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
     small.blit(flat, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-    out = pygame.Surface((FRONT_W, FRONT_H), pygame.SRCALPHA)
+    out = pygame.Surface((FRONT_W * R, FRONT_H * R), pygame.SRCALPHA)
     ol = m.to_surface(setcolor=CINE_OUTLINE + (255,), unsetcolor=(0, 0, 0, 0))
     for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         out.blit(ol, (dx, dy))
@@ -5490,17 +5689,27 @@ def paint_key_hospital(s, var):
     pygame.draw.rect(s, (14, 18, 20), (W - 170, 44, 150, 84), border_radius=6)
     pygame.draw.rect(s, (4, 22, 14), (W - 162, 52, 134, 68))
     doc, kid = CINE_LOOKS["doc"]["skin"], CINE_LOOKS["you"]["skin"]
+    sheet_ = s
+    s = pygame.Surface((W, H), pygame.SRCALPHA)        # (the arms on a layer of their own, to be inked like the people)
     # Doc's arm in the gown from the left, his hand flat on the sheet, the drip taped to the back of it
     pygame.draw.polygon(s, (150, 176, 190), [(0, 206), (226, 224), (232, 278), (0, 286)])
     pygame.draw.polygon(s, _shade((150, 176, 190), -0.2), [(0, 268), (232, 268), (232, 278), (0, 286)])
     key_hand(s, (226, 250), -0.06, 1.35, doc, side=1)
     pygame.draw.rect(s, (236, 236, 232), (246, 234, 30, 20))
-    pygame.draw.line(s, (200, 214, 222), (260, 234), (230, 120), 3)
-    pygame.draw.line(s, (200, 214, 222), (230, 120), (214, 0), 3)
+    doc_layer = outline_figure(s, 3.2)
+    s = pygame.Surface((W, H), pygame.SRCALPHA)
     # the kid's from the right, laid over it: his knuckles still wrapped from the gym
     pygame.draw.polygon(s, (78, 80, 92), [(W, 176), (396, 200), (388, 258), (W, 262)])          # the hoodie sleeve
     pygame.draw.line(s, (60, 62, 72), (396, 200), (388, 258), 4)
     key_hand(s, (394, 230), math.pi - 0.1, 1.4, kid, side=-1, wraps=True)
+    kid_layer = outline_figure(s, 3.2)
+    s = sheet_
+    for lay in (doc_layer, kid_layer):                 # (each drops a soft shadow on the sheet, then sits on it)
+        sh = pygame.mask.from_surface(lay, 8).to_surface(setcolor=(0, 0, 0, 90), unsetcolor=(0, 0, 0, 0))
+        s.blit(_blur(sh, 6), (6, 9))
+        s.blit(lay, (0, 0))
+    pygame.draw.line(s, (200, 214, 222), (260, 234), (230, 120), 3)        # the drip line, up out of the picture
+    pygame.draw.line(s, (200, 214, 222), (230, 120), (214, 0), 3)
 
 
 def key_hand(s, wrist, ang, k, skin, side=1, wraps=False):
@@ -5549,21 +5758,29 @@ def paint_key_ko(s, var):
         y = int(H * 0.36) + k * 40
         pygame.draw.line(s, col, (0, y + 40), (W, y - 10), 5)
         pygame.draw.line(s, _shade(col, -0.4), (0, y + 44), (W, y - 6), 2)
-    fig = get_figure("you", "trunks", "arms_up", 150, ((0.0, -1.0), (255, 250, 236), (40, 40, 70), (255, 250, 236)), 1)
-    sil, feet = _silhouette(fig, (20, 16, 30), (255, 246, 220))
-    s.blit(sil, (int(W * 0.62) - feet[0], int(H * 0.74) - feet[1]))
+    fig = get_figure("you", "trunks", "arms_up", 150, ((0.15, -1.0), (255, 250, 236), (70, 70, 104), (255, 250, 236)), 1)
+    fx_, fy_ = int(W * 0.62) - fig.feet[0], int(H * 0.74) - fig.feet[1]
+    sh = pygame.Surface((130, 22), pygame.SRCALPHA)                           # his shadow, straight down under him
+    pygame.draw.ellipse(sh, (60, 64, 90, 150), sh.get_rect())
+    s.blit(_blur(sh, 3), (int(W * 0.62) - 65, int(H * 0.74) - 11))
+    s.blit(fig.back, (fx_, fy_))
+    if fig.front:
+        s.blit(fig.front, (fx_ + fig.front_at[0], fy_ + fig.front_at[1]))
     gx, gy = 150, int(H * 0.76)                                             # his glove, on the floor
-    gold, gd, gl = (226, 176, 54), (160, 116, 30), (255, 226, 130)
-    pygame.draw.ellipse(s, (130, 136, 156), (gx - 90, gy + 26, 230, 30))      # its shadow on the canvas
-    pygame.draw.rect(s, (236, 232, 222), (gx - 96, gy - 10, 50, 50), border_radius=8)          # the cuff, laced
-    for k in range(3):
-        pygame.draw.line(s, (170, 160, 140), (gx - 92, gy + k * 14), (gx - 52, gy + 4 + k * 14), 2)
-    pygame.draw.ellipse(s, gd, (gx - 60, gy - 36, 160, 86))                    # the fist
-    pygame.draw.ellipse(s, gold, (gx - 56, gy - 40, 150, 76))
-    pygame.draw.ellipse(s, gl, (gx - 30, gy - 34, 90, 26))
-    pygame.draw.ellipse(s, gd, (gx - 40, gy + 6, 70, 34))                      # the thumb, folded across
-    pygame.draw.ellipse(s, gold, (gx - 38, gy + 4, 64, 28))
-    pygame.draw.line(s, gd, (gx + 6, gy - 32), (gx + 4, gy + 4), 2)
+    gold, gd, gl = (226, 176, 54), (168, 120, 32), (255, 228, 140)
+    pygame.draw.ellipse(s, (150, 156, 176), (gx - 104, gy + 30, 250, 28))     # its shadow on the canvas
+    g = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.rect(g, (236, 232, 222), (gx - 104, gy - 16, 58, 56), border_radius=10)        # the cuff, laced
+    pygame.draw.rect(g, (206, 200, 186), (gx - 104, gy + 24, 58, 16), border_bottom_left_radius=10, border_bottom_right_radius=10)
+    for k in range(4):
+        pygame.draw.line(g, (150, 140, 124), (gx - 96, gy - 6 + k * 11), (gx - 56, gy - 2 + k * 11), 2)
+    pygame.draw.ellipse(g, gd, (gx - 62, gy - 42, 170, 88))                    # the fist: a rounded mitt, the knuckles forward
+    pygame.draw.ellipse(g, gold, (gx - 60, gy - 44, 162, 76))
+    pygame.draw.ellipse(g, gl, (gx - 26, gy - 36, 96, 24))                     # the light on it
+    pygame.draw.ellipse(g, gd, (gx - 46, gy + 2, 84, 40))                      # the thumb, folded down across
+    pygame.draw.ellipse(g, gold, (gx - 44, gy + 0, 78, 32))
+    pygame.draw.arc(g, gd, (gx + 40, gy - 40, 60, 70), -1.2, 1.2, 3)           # the seam round the knuckles
+    s.blit(outline_figure(g, 4.0), (0, 0))
 
 
 KEY_PAINT = dict(title=paint_key_title, door540=paint_key_door540, hospital=paint_key_hospital, ko=paint_key_ko)
@@ -5701,10 +5918,10 @@ class Film:
         cast = sp.get("cast", ())
         return (sp.get("cam", "wide") == "wide" and len(cast) >= 2 and not sp.get("pan") and not sp.get("auto")
                 and not sp.get("nocut") and not sp.get("key")
-                and all(isinstance(a["pose"], str) or "stop" in a for a in cast))
+                and all((isinstance(a["pose"], str) or "stop" in a) and "act" not in a for a in cast))
 
     def auto_shot(self, base, a):
-        na = {k: v for k, v in a.items() if k not in ("dx", "stop", "then")}
+        na = {k: v for k, v in a.items() if k not in ("dx", "stop", "then", "act", "loop")}
         na["pose"] = a.get("then", "stand") if "stop" in a else a["pose"]
         na["x"] = a["stop"] if "stop" in a else a["x"]
         sp = {k: v for k, v in base.items() if k not in ("cast", "cam", "x", "pan", "sfx", "hits")}
@@ -5767,10 +5984,10 @@ class Film:
         return nxt is None or nxt[0] == "place"
 
     def draw_iris(self, c, k):
-        """black all round a circle k of the way open, in chunky pixels"""
+        """black all round a circle k of the way open"""
         if k >= 1.0:
             return
-        g = CINE_PIX * 2
+        g = CINE_PIX
         w, h = CW // g, CH // g
         m = pygame.Surface((w, h))
         m.fill((0, 0, 0))
@@ -5997,13 +6214,14 @@ class Film:
         st0 = self.st
         self.st += dt
         if self.shot:
-            for tt, name in self.shot.spec.get("sfx", ()):
+            for tt, name in self.shot.sfx:
                 if st0 < tt <= self.st:
                     self.host.snd(name)
-            for tt, kind in self.shot.spec.get("hits", ()):
+            for tt, kind in self.shot.hits:
                 if st0 < tt <= self.st:
                     self.shake = 1.0 if kind == "big" else 0.5
-                    self.flash = 0.9 if kind == "big" else 0.35
+                    soft = 0.5 if self.shot.anim else 1.0          # (with a burst where it lands, the flash can be gentler)
+                    self.flash = (0.9 if kind == "big" else 0.35) * soft
         e = self.entry()
         if e is None:
             self.ended = True
@@ -6488,6 +6706,19 @@ _GRAIN = None
 # Lines move on by themselves; ENTER hurries them; S skips to the next decision.
 NO_GLOVES = dict(gloves=None)
 
+# ---- fight moves for the story, keyed: [(time, pose, step forward, ease into it)] - the in-betweens are painted
+BOUNCE = [(0.0, "guard", 0.0), (0.36, "guard_dip", 0.8), (0.72, "guard", 0.0)]          # up on his toes, waiting
+BOUNCE_SLOW = [(0.0, "guard_dip", 0.0), (0.44, "guard", -0.8), (0.88, "guard_dip", 0.0)]
+CROSS_LANDS = [(0.0, "guard", 0.0), (0.12, "guard_dip", 0.0), (0.24, "cross_load", -1.0),
+               (0.36, "cross", 3.0, "in"), (0.46, "cross", 3.0), (0.74, "guard", 1.0, "out")]  # lands at 0.36
+TAKES_IT = [(0.0, "guard", 0.0), (0.18, "guard_dip", 0.0), (0.36, "guard", 0.0), (0.42, "hit_snap", -1.0, "out"),
+            (0.6, "hit", -5.0, "out"), (1.0, "stagger", -11.0)]                              # ...and he takes it
+CAUGHT_COLD = [(0.0, "stand", 0.0), (0.36, "stand", 0.0), (0.44, "hit", -3.0, "out"), (0.9, "stagger", -10.0)]
+BAG_COMBO = [(0.0, "guard", 0.0), (0.14, "guard", 0.0), (0.25, "jab", 6.0, "in"), (0.34, "jab", 6.0),
+             (0.5, "guard", 2.0, "out"), (0.63, "cross_load", 0.0), (0.75, "cross", -1.6, "in"), (0.86, "cross", -1.6),
+             (1.04, "hook_load", 5.0), (1.16, "hook_mid", 10.0, "in"), (1.25, "hook", 13.6, "in"), (1.38, "hook", 13.6),
+             (1.75, "guard", 10.0, "out")]                     # (he walks the bag down)                                                            # jab, cross, hook: 0.25 / 0.75 / 1.25
+
 STORY = dict(
     # ---------------------------------------------------------------- act one: nobody
     open=[
@@ -6496,10 +6727,11 @@ STORY = dict(
         ("cap", "Nobody gets out of the Flats. Everybody says so."),
         ("cap", "Rent was due Friday. I had a pair of hands and nothing else."),
         ("place", "PARKING LEVEL B2", "FIFTY DOLLARS, WINNER TAKE ALL"),
-        S("garage", A("you", "tank", "guard", -30, 1), A("thug", "tank", "guard", 30, -1), cam="wide", x=0, sfx=[(0.0, "crowd")]),
+        S("garage", A("you", "tank", "guard", -30, 1, act=BOUNCE, loop=True),
+          A("thug", "tank", "guard", 30, -1, act=BOUNCE_SLOW, loop=True), cam="wide", x=0, sfx=[(0.0, "crowd")]),
         ("hold", 1.7),
-        S("garage", A("you", "tank", "cross", -21, 1), A("thug", "tank", "hit", 21, -1), cam="med", x=0,
-          hits=[(0.12, "big")], sfx=[(0.12, "crit")]),
+        S("garage", A("you", "tank", "guard", -28, 1, act=CROSS_LANDS), A("thug", "tank", "guard", 28, -1, act=TAKES_IT),
+          cam="med", x=0, hits=[(0.36, "big")], sfx=[(0.36, "crit")]),
         ("hold", 1.1),
         S("garage", A("you", "tank", "stand", -40, 1), A("thug", "tank", "down", 40, -1), cam="wide", x=0, sfx=[(0.1, "cheer")]),
         ("hold", 1.4),
@@ -6574,7 +6806,7 @@ STORY = dict(
         ("place", "THE FLATS", "5:40 AM, EVERY DAY"),
         S("street", A("you", "tracksuit", RUN_CYCLE, -135, 1, dx=RUN_SPEED), cam="wide", x=-100, pan=RUN_SPEED),
         ("hold", 2.0),
-        S("gym", A("you", "training", "hook", -160, 1), cam="full", x=-150,
+        S("gym:bag", A("you", "training", "guard", -195, 1, act=BAG_COMBO), cam="full", x=-164, bag=-141,
           hits=[(0.25, "small"), (0.75, "small"), (1.25, "big")], sfx=[(0.25, "hit_body"), (0.75, "hit_body"), (1.25, "hit_body_big")]),
         ("hold", 1.7),
         S("gym", A("doc", "cardigan", "pockets", -40, 1), cam="med", x=-30),
@@ -6817,8 +7049,9 @@ STORY = dict(
             S("garage", A("you", "hoodie", "stand", 10, -1), cam="close", x=4, dark=150,
               light=((0.3, -1.0), (150, 170, 160), (50, 60, 64), (110, 170, 150))),
             ("you", "You stay away from him.", "angry"),
-            S("garage", A("thug", "tank", "cross", -12, 1), A("you", "hoodie", "hit", 18, -1), cam="med", x=0, dark=150,
-              light=((0.3, -1.0), (150, 170, 160), (50, 60, 64), (110, 170, 150)), hits=[(0.12, "big")], sfx=[(0.12, "hit_body_big")]),
+            S("garage", A("thug", "tank", "guard", -26, 1, act=CROSS_LANDS), A("you", "hoodie", "stand", 28, -1, act=CAUGHT_COLD),
+              cam="med", x=0, dark=150, light=((0.3, -1.0), (150, 170, 160), (50, 60, 64), (110, 170, 150)),
+              hits=[(0.36, "big")], sfx=[(0.36, "hit_body_big")]),
             ("hold", 1.0),
             ("thug", "That's up to you, champ."),
             ("cap", "I didn't hit back. That was the worst part. I didn't even hit back.")]),
@@ -10016,6 +10249,17 @@ class FirstPersonMixin:
     FP_SHOULDER = {True: (-10.0, -1.0, FP_EYE - 13.0), False: (10.0, -2.0, FP_EYE - 14.0)}
     FP_GUARD = {True: (-10.5, 17.0, FP_EYE - 7.0), False: (10.0, 15.5, FP_EYE - 8.5)}
     FP_GUARD_TURN = 30.0              # the fists in the guard: palms turned in toward each other, thumbs on top
+    FP_ARM_CAP = 18.0                 # however near an arm comes, it's drawn no wider than this (half-width, screen px):
+                                      # a little wider by you than at the wrist - perspective, without the arm filling the view
+    FP_HOOK_ARMK = 1.0                # the hook's arm at its own length: it bends, the forearm comes across level
+    FP_HOOK_POLE = (1.0, 0.2, 0.3)    # where the hook's elbow ends up pointing (out, ahead, up): out and up, just in sight
+    FP_HOOK_ARC = (18.0, 14.0, 3.0)   # how wide the glove swings round on its way in (out, ahead, up)
+    FP_HOOK_TUCK = 1.0                # how far the other glove tucks in to the chin during a hook
+    # the arm's shape: (along, half-width, muscle) - one smooth taper from the shoulder to the wrist, the elbow
+    # as thick as what's either side of it (no dent at the joint)
+    FP_UPPER_SHAPE = ((0.0, 5.6, 0.0), (0.35, 5.4, 0.3), (0.62, 5.0, 0.4), (0.85, 4.6, 0.2), (1.0, 4.3, 0.0))
+    FP_FORE_SHAPE = ((0.0, 4.25, 0.0), (0.18, 4.2, 0.3), (0.42, 3.75, 0.22), (0.66, 3.05, 0.05), (0.84, 2.6, 0.0), (1.0, 2.45, 0.0))
+    FP_ELBOW_R = 4.25
     # his head when a clean one lands: which way it's knocked (sprite pixels, at the peak) for each punch of yours
     FP_SNAP = {"jab": (1.0, -1.7), "cross": (-1.5, -2.0), "hook": (3.8, -0.6), "uppercut": (0.0, -3.8),
                "body_jab": (0.4, 1.5), "body_cross": (-0.5, 1.7)}
@@ -10411,7 +10655,8 @@ class FirstPersonMixin:
             start = list(home)
             if kind == "hook":
                 start = [home[0] + sgn * 3.5 * wind, home[1] - 1.5 * wind, home[2] - 0.5 * wind]
-                ctrl = [home[0] + sgn * 15.0, home[1] + 10.0, home[2] + 2.0]
+                ha = self.FP_HOOK_ARC
+                ctrl = [home[0] + sgn * ha[0], home[1] + ha[1], home[2] + ha[2]]
             elif kind == "uppercut":
                 start = [home[0] - sgn * 1.0 * wind, home[1] - 1.5 * wind, home[2] - 6.0 * wind]
                 ctrl = [home[0] * 0.6, home[1] + 6.0, home[2] - 13.0]
@@ -10427,6 +10672,9 @@ class FirstPersonMixin:
             out[lead] = pos
             other = out[not lead]                      # the other hand stays home, up by the chin
             out[not lead] = [other[0] * (1 - 0.04 * ee), other[1], other[2] + 1.5 * ee]   # (held firm by the cheek)
+            if kind == "hook" and self.FP_HOOK_TUCK:   # ...and on a hook it tucks in to cover the chin
+                o, tk = out[not lead], ee * self.FP_HOOK_TUCK
+                out[not lead] = [o[0] * (1 - 0.35 * tk), o[1] - 1.5 * tk, o[2] + 2.5 * tk]
         g0 = self.FP_GUARD_TURN                        # in the guard: palms turned in, thumbs on top
         style = {True: dict(phi=g0, armk=1.0, pole=self.FP_TUCK), False: dict(phi=g0, armk=1.0, pole=self.FP_TUCK)}
         if kind:
@@ -10436,7 +10684,7 @@ class FirstPersonMixin:
                 tw = clamp((ee - 0.2) / 0.75, 0.0, 1.0)    # the fist corkscrews over on the way: knuckles flat as it lands
                 st_["phi"] = g0 + (90.0 - g0) * tw * tw * (3 - 2 * tw)
             elif kind == "hook":
-                st_.update(phi=g0 - (g0 + 8.0) * ee, armk=1.32)                     # thumb on top, the arm stays bent
+                st_.update(phi=g0 - (g0 + 8.0) * ee, armk=self.FP_HOOK_ARMK)        # thumb on top, the arm stays bent
             elif kind == "uppercut":                    # the palm turns toward you, the forearm upright
                 k_ = min(1.0, ee * 2.0)
                 st_.update(phi=g0 - (g0 + 90.0) * min(1.0, ee * 1.4), armk=1.28,
@@ -10503,7 +10751,7 @@ class FirstPersonMixin:
         tape_t = ((200, 194, 180), (146, 140, 128), (222, 217, 204), (236, 232, 222))   # (old tape, not new snow)
         lerp = lambda a_, b_, t: tuple(a_[j] + (b_[j] - a_[j]) * t for j in range(3))
         soft = lambda r, cap: r / (1.0 + (r / cap) ** 4) ** 0.25    # (however near it comes, no wider than cap)
-        CAP = 14.0
+        CAP = self.FP_ARM_CAP
         for L in order:
             g = list(st[L][0])
             hit_here = bool(kind and L == plead and imp > 0)
@@ -10516,7 +10764,8 @@ class FirstPersonMixin:
             armk = sty.get("armk", 1.0)
             if kind == "hook" and L == plead:          # the elbow comes up and out: the forearm runs level
                 hk = self.fp_punch(p)[2]
-                pole = (0.3 + 1.5 * hk, -0.2 + 0.3 * hk, -1.0 + 1.05 * hk)    # (up level with the fist, out to the side)
+                hp = self.FP_HOOK_POLE                 # (up level with the fist, out to the side)
+                pole = tuple((0.3, -0.2, -1.0)[j] + (hp[j] - (0.3, -0.2, -1.0)[j]) * hk for j in range(3))
             el = self.fp_elbow(s3, g, self.FP_UPPER * armk, self.FP_FORE * armk, -1 if L else 1, pole)
             gx, gy, gs, gd = self.fp_to_screen(cam, g, dx, dy)
             w = self.FP_GLOVE_W * gs
@@ -10549,14 +10798,11 @@ class FirstPersonMixin:
             near = 11.0                                # (nearer than this it's beside your head, not in front of you)
             # the upper arm (only its far end's in front of you: the biceps swelling toward the elbow), the
             # forearm (thick under the elbow, a muscle along the top, slimming to the wrist), the tape at the wrist
-            upper = visible([(lerp(s3, el, t), r, rb) for t, r, rb in
-                             ((0.0, 6.0, 0.0), (0.35, 5.8, 0.4), (0.62, 5.5, 0.7), (0.85, 4.9, 0.3), (1.0, 4.3, 0.0))], near + 4)
-            fore = visible([(lerp(el, mouth3, t), r, rb) for t, r, rb in
-                            ((0.0, 3.9, 0.0), (0.2, 4.1, 0.55), (0.42, 3.6, 0.3), (0.66, 2.95, 0.05), (0.84, 2.55, 0.0),
-                             (1.0, 2.4, 0.0))], near)
+            upper = visible([(lerp(s3, el, t), r, rb) for t, r, rb in self.FP_UPPER_SHAPE], near + 4)
+            fore = visible([(lerp(el, mouth3, t), r, rb) for t, r, rb in self.FP_FORE_SHAPE], near)
             tape = visible([(lerp(el, mouth3, t), 2.42, 0.0) for t in (0.83, 0.915, 1.0)], near)
             ex_, ey_, es_, ed_ = self.fp_to_screen(cam, el, dx, dy)
-            rr = int(soft(4.3 * es_, CAP))
+            rr = int(soft(self.FP_ELBOW_R * es_, CAP))
             ulen = math.hypot(upper[-1][0] - upper[0][0], upper[-1][1] - upper[0][1]) if len(upper) >= 2 else 0.0
             joint = ulen > rr * 2.0 and ed_ >= near    # the elbow, round (only with enough upper arm there to join it)
             lit = ((0.38 if L else -0.38), -0.92)
@@ -13686,8 +13932,152 @@ class Game(VersusMixin, FirstPersonMixin):
         cx = (at[0][1] + at[1][1]) / 2.0
         cz = (at[0][2] + at[1][2]) / 2.0
         t0, dur = clip[0][0], clip[-1][0] - clip[0][0]
-        rp.update(clip=clip, times=[e[0] for e in clip], yaw=yaw, c=(cx, cz), t0=t0, dur=max(dur, 1e-3),
-                  end=REPLAY_DELAY + dur / REPLAY_SPEED + 0.4)
+        rp.update(clip=clip, times=[e[0] for e in clip], yaw=yaw, c=(cx, cz), t0=t0, dur=max(dur, 1e-3), pull=0.0,
+                  land=kd, hold=0.0)
+        # The fight measures a punch side-on, but this camera is round in the corner: the puncher's arm,
+        # drawn three-quarters from behind, is foreshortened far more than the gap between the two men is -
+        # so as it stands the glove that put him down stops short of him in the air. Find the frame it
+        # landed on and close that gap on screen, the same all the way through the clip.
+        land = None                                  # (the frame it landed on is recorded a tick after the knockdown's time)
+        for e in clip[bisect.bisect_left(clip, kd - 0.35, key=key):bisect.bisect_right(clip, kd + 0.1, key=key)]:
+            att = e[1][1] if e[1][0][0] is rp["who"] else e[1][0]
+            if att[5] is None and att[4] in self.fist and (land is None or abs(e[0] - kd) <= abs(land[0] - kd) + 1e-6):
+                land = e
+        if land is not None:
+            # draw them nearer along the line between them (pull) and a touch across it (shift) - from up in
+            # the corner the further man stands higher in the picture, so pulling alone brings the glove in
+            # under his chin - until the glove is on what it hit. (Worked out by trying: two nudges, solve.)
+            def gap_at(pl, sh):
+                rp["pull"], rp["shift"] = pl, sh
+                return self.rp_gap(rp, land[1])
+            g0, gp, gq = gap_at(0.0, 0.0), gap_at(10.0, 0.0), gap_at(0.0, 10.0)
+            pull = shift = 0.0
+            if g0 is not None and gp is not None and gq is not None:
+                a11, a21 = (gp[0] - g0[0]) / 10.0, (gp[1] - g0[1]) / 10.0
+                a12, a22 = (gq[0] - g0[0]) / 10.0, (gq[1] - g0[1]) / 10.0
+                det = a11 * a22 - a12 * a21
+                if abs(det) > 1e-4:
+                    for _ in range(2):                 # (solve, then once more from where that put it)
+                        cur = gap_at(pull, shift)
+                        if cur is None:
+                            break
+                        bx_, by_ = -REPLAY_TOUCH - cur[0], -cur[1]
+                        pull = clamp(pull + (bx_ * a22 - a12 * by_) / det, 0.0, 60.0)
+                        shift = clamp(shift + (a11 * by_ - a21 * bx_) / det, -20.0, 20.0)
+                    if g0[0] <= -REPLAY_TOUCH and abs(g0[1]) <= 4:
+                        pull = shift = 0.0             # (it was on him already)
+            rp.update(pull=pull, shift=shift, land=land[0], hold=REPLAY_HOLD)
+        rp["end"] = REPLAY_DELAY + (rp["dur"] + rp["hold"]) / REPLAY_SPEED + 0.4
+
+    def rp_proj(self, rp, x, z):
+        """the floor, seen from the high camera: -> (x, y, depth) in the replay picture"""
+        cx, cz = rp["c"]
+        co, si = math.cos(rp["yaw"]), math.sin(rp["yaw"])
+        dx, dz = x - cx, z - cz
+        xr, zr = dx * co + dz * si, -dx * si + dz * co
+        return REPLAY_RW / 2.0 + xr, REPLAY_RH * 0.76 + zr * REPLAY_ZK, zr
+
+    def rp_figures(self, rp, snaps, t=None):
+        """The two of them as the high camera sees them, nearest last:
+        [(depth, snap, image, (x, y), shadow, (x, y))] - drawn rp["pull"] nearer each other along the line
+        between them, so his glove meets the man it hit (never so near they pass through). Some of that they
+        stand with all along; the rest the puncher steps in with, as the punch goes (t: when in the clip)."""
+        pos = [(s[1], s[2]) for s in snaps]
+        pull, shift = rp.get("pull", 0.0), rp.get("shift", 0.0)
+        step = 0.0
+        if pull and t is not None:
+            k = clamp((t - (rp["land"] - REPLAY_STEP)) / REPLAY_STEP, 0.0, 1.0)
+            step = pull * (1.0 - REPLAY_STAND) * (1.0 - k * k * (3 - 2 * k))   # (the part he hasn't stepped in yet)
+        if (pull or shift) and len(snaps) == 2:
+            v = 0 if snaps[0][0] is rp["who"] else 1   # (the man going down; the line runs from the other to him)
+            (ax, az), (bx, bz) = pos[1 - v], pos[v]
+            dx, dz = bx - ax, bz - az
+            sep = math.hypot(dx, dz)
+            if sep > 1e-3:
+                ux, uz = dx / sep, dz / sep
+                k = min(pull, sep * 0.6) / 2.0
+                ka = k - min(step, 2 * k)              # (the puncher's share, less the step he's still to take)
+                h = shift / 2.0
+                pos[1 - v] = (ax + ux * ka + uz * h, az + uz * ka - ux * h)
+                pos[v] = (bx - ux * k - uz * h, bz - uz * k + ux * h)
+        out = []
+        for (x, z), snap in zip(pos, snaps):
+            f, _, _, ang, idx, cold = snap
+            sx, sy, zr = self.rp_proj(rp, x, z)
+            sx, sy = int(round(sx)), int(round(sy))
+            app = ang - rp["yaw"]
+            right = math.cos(app) >= 0
+            if cold:
+                img, dx, dy, fac = cold
+                flip = (1 if right else -1) != fac
+                w = img.get_width()
+                bx = sx + (-(dx + w) if flip else dx)
+                out.append((zr, snap, self.rp_squash(img, flip), (bx, sy + int(round(dy * REPLAY_SQ))),
+                            pygame.transform.scale(self.shadow, (w, 8)), (bx, sy - 5)))
+                continue
+            deg = math.degrees(math.atan2(math.sin(app), math.cos(app)))
+            v = f.views.get("side" if idx in GROUND_FRAMES else view_sector(deg)) or f.views["side"]
+            frames = (v[0] if right else v[1]) if isinstance(v, tuple) else v
+            if idx >= len(frames):
+                side = f.views["side"]
+                frames = side[0] if right else side[1]
+            ax = FW - 1 - HIP_X if getattr(frames, "flip", False) else HIP_X
+            feet = int(round(getattr(frames, "feet", SPRITE_FEET) * REPLAY_SQ))
+            out.append((zr, snap, self.rp_squash(frames[idx]), (sx - ax, sy - feet), self.shadow, (sx - 24, sy - 5)))
+        out.sort(key=lambda t: t[0])
+        return out
+
+    RP_BODY_FRAMES = (29, 34)          # (the drawings of a punch to the body landing)
+
+    def rp_gap(self, rp, snaps):
+        """On the replay picture, at the moment it landed: (how far short of the man it hit the puncher's
+        glove is - less than nothing: it's into him - and how far below the glove the part it hit is)."""
+        figs = self.rp_figures(rp, snaps)
+        if len(figs) != 2:
+            return None
+        vic = [t for t in figs if t[1][0] is rp["who"]]
+        att = [t for t in figs if t[1][0] is not rp["who"]]
+        if not vic or not att:
+            return None
+        _, _, ai, (ax0, ay0), _, _ = att[0]
+        _, _, vi, (vx0, vy0), _, _ = vic[0]
+        am, vm = pygame.mask.from_surface(ai), pygame.mask.from_surface(vi)
+        aw, ah = am.get_size()
+        vw, vh = vm.get_size()
+        acx = ax0 + aw / 2.0
+        vcx = vx0 + vw / 2.0
+        sd = 1 if vcx >= acx else -1                    # which way across the picture the punch went
+        cols = range(aw - 1, -1, -1) if sd > 0 else range(aw)
+        tip = None
+        for x in cols:                                  # the tip of his glove: the furthest of him that way
+            ys = [y for y in range(ah) if am.get_at((x, y))]
+            if ys:
+                tip = (ax0 + x, ay0 + sum(ys) / len(ys))
+                break
+        if tip is None:
+            return None
+        # what it hit: his head (the top of him, above where his gloves are held) or his body (the middle
+        # of him) - not the guard held out in front of him, which on a punch that landed it went past
+        rects = vm.get_bounding_rects()
+        if not rects:
+            return None
+        top = min(r.top for r in rects)
+        bot = max(r.bottom for r in rects)
+        hgt = max(1, bot - top)
+        if att[0][1][4] in self.RP_BODY_FRAMES:
+            rows = list(range(top + int(hgt * 0.42), top + int(hgt * 0.62)))
+        else:
+            rows = list(range(top + 2, top + max(4, int(hgt * 0.2))))
+        rows = [y for y in rows if 0 <= y < vh] or list(range(vh))
+        near = None
+        for x in (range(vw) if sd > 0 else range(vw - 1, -1, -1)):   # the nearest of that part of him
+            if any(vm.get_at((x, y)) for y in rows):
+                near = vx0 + x
+                break
+        if near is None:
+            return None
+        aim = rows[-1] if att[0][1][4] not in self.RP_BODY_FRAMES else (rows[0] + rows[-1]) / 2.0   # (his chin / his ribs)
+        return (near - tip[0]) * sd, vy0 + aim - tip[1]
 
     def rp_squash(self, img, flip=False):
         """A drawing of him seen from up high: a touch shorter (and mirrored if the camera needs it)."""
@@ -13726,7 +14116,7 @@ class Game(VersusMixin, FirstPersonMixin):
             self._rp_crowd = s
         return self._rp_crowd
 
-    def render_replay(self, rp, snaps):
+    def render_replay(self, rp, snaps, t=None):
         RW, RH = REPLAY_RW, REPLAY_RH
         s = self.replay_backdrop().copy()
         cx, cz = rp["c"]
@@ -13777,30 +14167,9 @@ class Game(VersusMixin, FirstPersonMixin):
             if proj(*corners[n])[2] < 0:
                 corner_post(corners[n], n)
 
-        items = sorted(((proj(snap[1], snap[2]), snap) for snap in snaps), key=lambda t: t[0][2])
-        for (sx, sy, _), (f, _, _, ang, idx, cold) in items:
-            sx, sy = int(round(sx)), int(round(sy))
-            app = ang - rp["yaw"]
-            right = math.cos(app) >= 0
-            if cold:
-                img, dx, dy, fac = cold
-                flip = (1 if right else -1) != fac
-                im = self.rp_squash(img, flip)
-                w = img.get_width()
-                sh = pygame.transform.scale(self.shadow, (w, 8))
-                s.blit(sh, (sx + (-(dx + w) if flip else dx), sy - 5))
-                s.blit(im, (sx + (-(dx + w) if flip else dx), sy + int(round(dy * REPLAY_SQ))))
-                continue
-            deg = math.degrees(math.atan2(math.sin(app), math.cos(app)))
-            v = f.views.get("side" if idx in GROUND_FRAMES else view_sector(deg)) or f.views["side"]
-            frames = (v[0] if right else v[1]) if isinstance(v, tuple) else v
-            if idx >= len(frames):
-                side = f.views["side"]
-                frames = side[0] if right else side[1]
-            ax = FW - 1 - HIP_X if getattr(frames, "flip", False) else HIP_X
-            feet = int(round(getattr(frames, "feet", SPRITE_FEET) * REPLAY_SQ))
-            s.blit(self.shadow, (sx - 24, sy - 5))
-            s.blit(self.rp_squash(frames[idx]), (sx - ax, sy - feet))
+        for _, _, img, at, sh, sat in self.rp_figures(rp, snaps, t):
+            s.blit(sh, sat)
+            s.blit(img, at)
         return s
 
     def draw_replay(self, c):
@@ -13814,10 +14183,14 @@ class Game(VersusMixin, FirstPersonMixin):
             a = min(a, 1.0 - rp["kill"] / REPLAY_FADE)
         if a <= 0:
             return
-        prog = clamp(el * REPLAY_SPEED / rp["dur"], 0.0, 1.0)
-        pt = rp["t0"] + prog * rp["dur"]
+        hold = rp.get("hold", 0.0)
+        total = rp["dur"] + hold
+        prog = clamp(el * REPLAY_SPEED / total, 0.0, 1.0)
+        tt = prog * total                             # clip time, with the freeze on the punch landing in it
+        lt = rp.get("land", rp["kd"]) - rp["t0"]
+        pt = rp["t0"] + (tt if tt < lt else lt if tt < lt + hold else tt - hold)
         i = max(0, bisect.bisect_right(rp["times"], pt) - 1)
-        s = self.render_replay(rp, rp["clip"][i][1])
+        s = self.render_replay(rp, rp["clip"][i][1], rp["clip"][i][0])
 
         x, y, w, h = REPLAY_RECT
         ease = prog * prog * (3 - 2 * prog)
@@ -13827,7 +14200,7 @@ class Game(VersusMixin, FirstPersonMixin):
         crop.center = (REPLAY_RW // 2, int(REPLAY_RH * 0.56))
         crop.clamp_ip(s.get_rect())
         img = pygame.transform.smoothscale(s.subsurface(crop), (w, h))
-        since = pt - rp["kd"]
+        since = tt - lt
         if 0.0 <= since < 0.14:                      # the punch lands
             fl = pygame.Surface((w, h), pygame.SRCALPHA)
             fl.fill((255, 255, 255, int(150 * (1 - since / 0.14))))
